@@ -95,8 +95,54 @@ def test_claude_streams_and_tool_results(tmp_path):
     assert request_text.read_request(rows[2])['request'] == 'later prompt'
 
 
-def test_removed_provider_is_unavailable(tmp_path):
-    event = ledger.Event('antigravity', 'antigravity', ledger.REQUEST, 'a', now_utc(), source_file=str(tmp_path / 'conv.db'))
+def antigravity_path(tmp_path, entries):
+    path = tmp_path / 'conversation' / '.system_generated' / 'logs' / 'transcript.jsonl'
+    path.parent.mkdir(parents=True)
+    path.write_text('\n'.join(json.dumps(entry) for entry in entries) + '\n', encoding='utf-8')
+    return path
+
+
+def test_antigravity_jsonl_selects_latest_plain_response_and_clean_prompt(tmp_path):
+    path = antigravity_path(tmp_path, [
+        {'type': 'USER_INPUT', 'step_index': 1,
+         'content': '<USER_SETTINGS_CHANGE>setting noise</USER_SETTINGS_CHANGE>\n<USER_REQUEST>clean prompt</USER_REQUEST>'},
+        {'type': 'PLANNER_RESPONSE', 'step_index': 1, 'content': 'draft', 'thinking': 'hidden draft',
+         'tool_calls': [{'arguments': 'secret tool input'}]},
+        {'type': 'USER_INPUT', 'step_index': 1, 'content': '<USER_REQUEST>latest prompt</USER_REQUEST>'},
+        {'type': 'CHECKPOINT', 'step_index': 1, 'content': 'final answer', 'thinking': 'hidden final',
+         'tool_calls': [{'result': 'secret tool output'}]},
+    ])
+    event = ledger.Event('antigravity', 'antigravity', ledger.REQUEST, 'conversation:step:1', now_utc(),
+                         session_id='conversation', source_file=str(path))
+    result = request_text.read_request(row(event))
+    assert result['status'] == 'available'
+    assert result['request'] == 'latest prompt'
+    assert result['response'] == 'final answer'
+    assert 'hidden draft' not in json.dumps(result) and 'hidden final' not in json.dumps(result)
+    assert 'secret tool' not in json.dumps(result)
+
+
+def test_antigravity_tool_only_response_is_partial(tmp_path):
+    path = antigravity_path(tmp_path, [
+        {'type': 'USER_INPUT', 'step_index': 2, 'content': '<USER_REQUEST>use a tool</USER_REQUEST>'},
+        {'type': 'PLANNER_RESPONSE', 'step_index': 2, 'thinking': 'hidden', 'tool_calls': [{'name': 'tool'}]},
+    ])
+    event = ledger.Event('antigravity', 'antigravity', ledger.REQUEST, 'conversation:step:2', now_utc(),
+                         session_id='conversation', source_file=str(path))
+    result = request_text.read_request(row(event))
+    assert result['status'] == 'partial' and result['request'] == 'use a tool' and result['response'] == ''
+
+
+def test_antigravity_rejects_legacy_db_source(tmp_path):
+    event = ledger.Event('antigravity', 'antigravity', ledger.REQUEST, 'a', now_utc(),
+                         source_file=str(tmp_path / 'conv.db'))
+    result = request_text.read_request(row(event))
+    assert result['status'] == 'unavailable' and 'requires a JSONL transcript' in result['note']
+
+
+def test_unknown_provider_is_unavailable(tmp_path):
+    event = ledger.Event('unknown', 'unknown', ledger.REQUEST, 'a', now_utc(),
+                         source_file=str(tmp_path / 'transcript.jsonl'))
     result = request_text.read_request(row(event))
     assert result['status'] == 'unavailable' and 'unavailable for this provider' in result['note']
 

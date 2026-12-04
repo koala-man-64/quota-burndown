@@ -16,7 +16,7 @@ from .store import Store
 from .util import fmt_local, fmt_minutes, iso, now_utc
 
 LOG_MAX_BYTES = 512_000
-PROVIDER_CHOICES = ("all", "claude", "codex")
+PROVIDER_CHOICES = ("all", "claude", "codex", "antigravity")
 USAGE_BUDGET_S = {"claude": 10.0}  # a Claude-only collect is what the on-demand skill runs; keep it quick
 DEFAULT_USAGE_BUDGET_S = 60.0
 
@@ -333,7 +333,10 @@ def cmd_prune(args) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="quota-burndown", description="Quota burndown and token usage ledger for Claude Code and Codex.")
+    parser = argparse.ArgumentParser(
+        prog="quota-burndown",
+        description="Quota burndown for Claude Code and Codex, with a token usage ledger for Claude Code, Codex, and Antigravity.",
+    )
     parser.add_argument("--version", action="version", version=f"quota-burndown {__version__}")
     parser.add_argument("--home", help="data directory (default: ~/.quota-burndown or $QUOTA_BURNDOWN_HOME)")
     sub = parser.add_subparsers(dest="command", required=True)

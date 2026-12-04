@@ -85,7 +85,7 @@ def test_scan_state_round_trip(paths, tmp_path):
     conn.close()
 
 
-def test_rows_filters_out_legacy_providers_and_rollup_keeps_inferred_apart(paths):
+def test_rows_include_supported_providers_and_rollup_keeps_inferred_apart(paths):
     conn = ledger.connect(paths.usage_db)
     events = [
         prompt("u1", 0),
@@ -105,14 +105,14 @@ def test_rows_filters_out_legacy_providers_and_rollup_keeps_inferred_apart(paths
     ]
     ledger.upsert(conn, events)
 
-    assert len(ledger.rows(conn)) == 6
-    assert len(ledger.rows(conn, since=T0 + timedelta(minutes=60))) == 3
+    assert len(ledger.rows(conn)) == 8
+    assert len(ledger.rows(conn, since=T0 + timedelta(minutes=60))) == 5
     assert len(ledger.rows(conn, until=T0 + timedelta(minutes=60))) == 3
     assert [r["event_key"] for r in ledger.rows(conn, provider="codex", kind=ledger.REQUEST)] == ["c1"]
-    assert [r["event_key"] for r in ledger.recent_requests(conn, 2)] == ["c1", "m2"]
+    assert [r["event_key"] for r in ledger.recent_requests(conn, 2)] == ["g1", "c1"]
 
     by_provider = ledger.rollup(ledger.rows(conn), lambda r: r["provider"])
-    assert "antigravity" not in by_provider
+    assert set(by_provider) == {"claude", "codex", "antigravity"}
     claude = by_provider["claude"]
     assert (claude.prompts, claude.agent_prompts, claude.requests, claude.input, claude.cache_read, claude.cache_write) == (1, 1, 2, 10, 200, 40)
     assert (claude.output, claude.reasoning, claude.total) == (30, 6, 280)

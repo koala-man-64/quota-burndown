@@ -10,7 +10,16 @@ from quota_burndown import ledger, usage
 def homes(tmp_path):
     claude_home, main, sub, wf = make_claude_home(tmp_path)
     desktop_rollout(tmp_path)
-    return {"claude": claude_home, "codex": tmp_path / "codex"}, main
+    antigravity_home = tmp_path / "antigravity"
+    transcript = antigravity_home / "brain" / "conversation" / ".system_generated" / "logs" / "transcript.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text("\n".join(json.dumps(item) for item in [
+        {"type": "USER_INPUT", "step_index": 1, "created_at": "2026-09-03T12:00:00Z",
+         "content": "<USER_REQUEST>prompt</USER_REQUEST>"},
+        {"type": "PLANNER_RESPONSE", "step_index": 1, "created_at": "2026-09-03T12:00:01Z",
+         "content": "answer", "model": "gemini-3.8-flash-high", "input_tokens": 10, "output_tokens": 5},
+    ]) + "\n", encoding="utf-8")
+    return {"claude": claude_home, "codex": tmp_path / "codex", "antigravity": antigravity_home}, main
 
 
 def test_collect_parses_changed_files_only(tmp_path, paths):
@@ -18,9 +27,10 @@ def test_collect_parses_changed_files_only(tmp_path, paths):
     conn = ledger.connect(paths.usage_db)
     stats, warnings = usage.collect(conn, homes=h)
     assert warnings == []
-    assert set(stats) == {"claude", "codex"}
+    assert set(stats) == {"claude", "codex", "antigravity"}
     assert stats["claude"] == {"files_seen": 3, "files_parsed": 3, "events_written": 4 + 2 + 1, "files_deferred": 0}
     assert stats["codex"]["files_parsed"] == 1 and stats["codex"]["events_written"] == 5
+    assert stats["antigravity"] == {"files_seen": 1, "files_parsed": 1, "events_written": 2, "files_deferred": 0}
     total = ledger.count(conn)
 
     stats, warnings = usage.collect(conn, homes=h)

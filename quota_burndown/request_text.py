@@ -9,7 +9,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from .usage import claude, codex
+from .usage import antigravity, claude, codex
 from .util import iso, parse_iso
 
 MAX_SOURCE_BYTES = 64 * 1024 * 1024
@@ -160,12 +160,39 @@ def _claude(row, path: Path) -> dict:
     return _result(selected_prompt, '\n\n'.join(parts))
 
 
+def _antigravity(row, path: Path) -> dict:
+    if path.suffix.lower() != '.jsonl':
+        raise TextUnavailable('Text viewing requires a JSONL transcript.')
+    conversation = antigravity.conversation_id_from_path(path)
+    prompt = ''
+    selected_prompt = ''
+    response_text = ''
+    found = False
+    for _, entry in _entries(path):
+        kind = entry.get('type')
+        if kind == 'USER_INPUT':
+            prompt = antigravity.extract_user_request(str(entry.get('content') or ''))
+            continue
+        step_index = entry.get('step_index')
+        if (kind not in ('PLANNER_RESPONSE', 'CHECKPOINT') or type(step_index) is not int
+                or conversation != row['session_id']
+                or f"{conversation}:step:{step_index}" != row['event_key']):
+            continue
+        found = True
+        selected_prompt = prompt
+        content = entry.get('content')
+        response_text = content if isinstance(content, str) else ''
+    if not found:
+        raise TextUnavailable('The recorded request could not be matched in its source transcript.')
+    return _result(selected_prompt, response_text)
+
+
 def read_request(row) -> dict:
     try:
         source = row['source_file']
         if not source:
             raise TextUnavailable('No source transcript was recorded for this request.')
-        parser = {'codex': _codex, 'claude': _claude}.get(row['provider'])
+        parser = {'codex': _codex, 'claude': _claude, 'antigravity': _antigravity}.get(row['provider'])
         if parser is None:
             raise TextUnavailable('Text viewing is unavailable for this provider.')
         return parser(row, Path(source))

@@ -179,7 +179,7 @@ def payload(conn: sqlite3.Connection, now: datetime | None = None, days: int = 7
             {"key": key, **t.to_dict()} for key, t in sorted_totals(ledger.rollup(rows, KEYS["model_effort"]), "model_effort")
         ],
         "recent": [row_dict(r) for r in ledger.recent_requests(conn, recent)],
-        "note": "Exact token counts recorded locally by Claude Code and Codex.",
+        "note": "Exact token counts recorded locally by Claude Code, Codex, and Antigravity.",
     }
 
 
