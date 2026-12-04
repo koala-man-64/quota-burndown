@@ -8,7 +8,7 @@ past instances end at their last reading instead of being held flat.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterable
 
 from .config import default_home
@@ -75,6 +75,19 @@ class TokenEfficiency:
         return self.tokens / self.percentage_points
 
 
+@dataclass(frozen=True)
+class TokenHistorySummary:
+    provider: str
+    cycle_start: datetime
+    cycle_end: datetime
+    current_tokens: int
+    previous_tokens: int
+    current_requests: int
+    remaining_min: float
+    rate_per_hour: float
+    projected_end: float | None
+
+
 @dataclass
 class ChartData:
     key: str
@@ -98,7 +111,7 @@ class ChartData:
     next_reset_time: datetime | None = None
     runway_with_resets_min: float | None = None
     x_ticks: list[Tick] = field(default_factory=list)
-    y_ticks: tuple[int, ...] = (0, 25, 50, 75, 100)
+    y_ticks: tuple[float, ...] = (0, 25, 50, 75, 100)
     token_bars: list[TokenBar] = field(default_factory=list)
     token_step: timedelta | None = None
     token_max: int = 0
@@ -107,6 +120,8 @@ class ChartData:
     span_label: str = ""
     # The page-wide color slot per model; None leaves the chart to assign its own.
     model_slots: dict[str, int] | None = None
+    y_max: float = 100.0
+    y_unit: str = "percent"
 
     @property
     def active(self) -> bool:
@@ -189,6 +204,8 @@ def pool_member(provider: str, window: str) -> Callable[[str], bool]:
     windows cover Claude models only (not local models routed through Claude Code), Codex
     windows follow the collector's pool mapping (numeric GPTs share `codex`, Spark is its own),
     and any other scope matches models containing it."""
+    if provider == "antigravity":
+        return lambda model: True
     scope = window.partition(":")[2].lower()
     if provider == "claude":
         if scope in ("", "claude"):
@@ -271,6 +288,91 @@ def token_bars(
         for slot, models in sorted(sums.items())
     ]
     return bars, step
+
+
+def build_token_history(
+    provider: str, usage: Iterable[tuple[datetime, str, int]], now: datetime,
+    slots: dict[str, int] | None = None,
+) -> tuple[ChartData, TokenHistorySummary] | None:
+    """Build two local Monday-aligned weekly cycles from exact ledger tokens."""
+    local_now = to_local(now)
+    local_mon = (local_now - timedelta(days=local_now.weekday())).replace(
+        hour=0, minute=0, second=0, microsecond=0,
+    )
+    cycle_start = local_mon.astimezone(timezone.utc)
+    prev_start = cycle_start - timedelta(days=7)
+    cycle_end = cycle_start + timedelta(days=7)
+    span_start, span_end = prev_start, cycle_end
+    valid_rows = sorted(
+        ((ts, model or "", int(tokens)) for ts, model, tokens in usage
+         if span_start <= ts <= now and tokens > 0),
+        key=lambda row: row[0],
+    )
+    if not valid_rows:
+        return None
+
+    previous = [row for row in valid_rows if prev_start <= row[0] < cycle_start]
+    current = [row for row in valid_rows if cycle_start <= row[0] <= now]
+    width = (cycle_end - cycle_start) / TARGET_POINTS
+    segments: list[Segment] = []
+
+    if previous:
+        running = 0
+        points = [Point(prev_start, 0.0)]
+        for ts, _, tokens in previous:
+            running += tokens
+            points.append(Point(ts, float(running)))
+        segments.append(Segment(bucket(points, width), False))
+
+    running = 0
+    points = [Point(cycle_start, 0.0)]
+    for ts, _, tokens in current:
+        running += tokens
+        points.append(Point(ts, float(running)))
+    if not current or current[-1][0] < now:
+        points.append(Point(now, float(running)))
+    segments.append(Segment(bucket(points, width), True))
+
+    prev_total = sum(tokens for _, _, tokens in previous)
+    curr_total = sum(tokens for _, _, tokens in current)
+    curr_requests = len(current)
+    elapsed_h = max((now - cycle_start).total_seconds() / 3600.0, 0.0)
+    remaining_min = max((cycle_end - now).total_seconds() / 60.0, 0.0)
+    rate_per_hour = curr_total / elapsed_h if elapsed_h > 0 else 0.0
+    too_early = elapsed_h < 0.03 * 168
+    projected_end = (
+        curr_total + rate_per_hour * (remaining_min / 60.0)
+        if not too_early and curr_total > 0 and remaining_min > 0 else None
+    )
+    pace = Line((cycle_start, 0.0), (cycle_end, float(prev_total))) if prev_total > 0 else None
+    projection = (
+        Line((now, float(curr_total)), (cycle_end, float(projected_end)))
+        if projected_end is not None else None
+    )
+    peak = max(prev_total, curr_total, int(round(projected_end or 0)), 1)
+    y_max = float(token_scale(peak))
+    y_ticks_vals = (0.0, y_max * 0.25, y_max * 0.5, y_max * 0.75, y_max)
+    bars, step = token_bars(valid_rows, provider, "7d", span_start, span_end)
+    token_max = token_scale(max((bar.tokens for bar in bars), default=0))
+    data = ChartData(
+        key=f"{provider}:7d:tokens", provider=provider, window="7d:tokens",
+        span_start=span_start, span_end=span_end, now=now,
+        segments=segments,
+        resets=[ResetMark(cycle_start, False), ResetMark(cycle_end, True)],
+        pace=pace, projection=projection,
+        x_ticks=x_ticks(span_start, span_end, span_end - span_start),
+        y_ticks=y_ticks_vals, y_max=y_max, y_unit="tokens",
+        span_key="14d", span_label="two cycles (14d)",
+        token_bars=bars, token_step=step if bars else None,
+        token_max=token_max, token_efficiency=None, model_slots=slots,
+    )
+    summary = TokenHistorySummary(
+        provider=provider, cycle_start=cycle_start, cycle_end=cycle_end,
+        current_tokens=curr_total, previous_tokens=prev_total,
+        current_requests=curr_requests, remaining_min=remaining_min,
+        rate_per_hour=rate_per_hour, projected_end=projected_end,
+    )
+    return data, summary
 
 
 def _dedupe(samples: list[Sample]) -> list[Sample]:
