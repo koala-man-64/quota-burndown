@@ -1994,10 +1994,11 @@ def chart_usage(usage_db: Path | None, now: datetime, burndowns: list[Burndown])
     since = now - timedelta(minutes=2 * max(bd.window_min for bd in burndowns) + 1440)
     conn = ledger.connect(usage_db)
     try:
-        placeholders = ", ".join("?" for _ in ledger.PROVIDERS)
+        providers = tuple(dict.fromkeys(bd.provider for bd in burndowns))
+        placeholders = ", ".join("?" for _ in providers)
         rows = conn.execute(
             f"SELECT ts, model, total_tokens FROM events WHERE kind = ? AND provider IN ({placeholders}) AND total_tokens IS NOT NULL AND ts >= ?",
-            (ledger.REQUEST, *ledger.PROVIDERS, iso(since)),
+            (ledger.REQUEST, *providers, iso(since)),
         ).fetchall()
     finally:
         conn.close()

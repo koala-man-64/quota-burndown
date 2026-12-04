@@ -345,14 +345,14 @@ def test_render_usage_section(store, paths):
         ),
         Event(
             "antigravity", "antigravity", ledger.REQUEST, "a1", NOW - timedelta(minutes=1), model="gemini-3.8-flash", effort="high",
-            input_tokens_inferred=28806, context_window_inferred=256000,
+            input_tokens=20, cache_read_tokens=5, output_tokens=5, total_tokens=30,
         ),
     ])
     conn.close()
     html = render.render_html(store, now=NOW, usage_db=paths.usage_db)
-    assert "Token usage" in html and html.count('class="card usage-card') == 2
+    assert "Token usage" in html and html.count('class="card usage-card') == 3
     assert "claude-fable-5-1 @ xhigh" in html and "no usage in 30 days" in html
-    assert "Recent requests" in html and "Antigravity" not in html and "unlabeled context counter" not in html
+    assert "Recent requests" in html and "Antigravity" in html and "gemini-3.8-flash" in html
     assert "src=" not in html
     assert "Token usage" not in render.render_html(store, now=NOW)
 
@@ -401,6 +401,28 @@ def test_render_usage_bars_on_secondary_axis(store, paths):
     assert 'class="tok-bar"' not in render.render_html(store, now=NOW)
 
 
+def test_chart_usage_excludes_antigravity_partner_models_from_quota_charts(paths):
+    from quota_burndown import ledger
+    from quota_burndown.ledger import Event
+
+    conn = ledger.connect(paths.usage_db)
+    ledger.upsert(conn, [
+        Event("claude", "claude-code", ledger.REQUEST, "claude", NOW, model="claude-sonnet-5", total_tokens=10),
+        Event("antigravity", "antigravity", ledger.REQUEST, "partner", NOW,
+              model="claude-sonnet-5", total_tokens=999_999),
+        Event("codex", "codex-desktop", ledger.REQUEST, "codex", NOW, model="gpt-6", total_tokens=20),
+    ])
+    conn.close()
+
+    burndowns = [
+        render.Burndown("claude", "7d", 10080, NOW, 0, "idle"),
+        render.Burndown("codex", "7d", 10080, NOW, 0, "idle"),
+    ]
+    rows = render.chart_usage(paths.usage_db, NOW, burndowns)
+    assert rows is not None
+    assert {(model, tokens) for _, model, tokens in rows} == {("claude-sonnet-5", 10), ("gpt-6", 20)}
+
+
 def test_history_and_daily_charts_draw_a_model_in_the_same_color(store, paths):
     from quota_burndown import ledger
     from quota_burndown.ledger import Event
@@ -431,6 +453,7 @@ def test_cli_usage_round_trip(paths, monkeypatch, tmp_path, capsys):
 
     home, _, _, _ = make_home(tmp_path)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    monkeypatch.setenv("ANTIGRAVITY_HOME", str(tmp_path / "missing-antigravity"))
     monkeypatch.setenv("QUOTA_BURNDOWN_CLAUDE_DESKTOP_HISTORY", str(tmp_path / "missing-desktop.json"))
     assert cli.main(["--home", str(paths.home), "collect", "--provider", "claude", "--usage-since-days", "3650", "--quiet"]) == 0
     args = ["--home", str(paths.home), "usage", "--days", "3650", "--by", "provider,model_effort", "--json", str(tmp_path / "u.json"), "--csv", str(tmp_path / "u.csv")]
@@ -446,8 +469,8 @@ def test_cli_usage_round_trip(paths, monkeypatch, tmp_path, capsys):
     assert "forgot 3 scan records" in out and '"files_parsed": 3' in out and paths.html.exists()
     assert cli.main(["--home", str(paths.home), "collect", "--provider", "claude", "--no-usage", "--quiet"]) == 0
 
-    with pytest.raises(SystemExit):
-        cli.main(["--home", str(paths.home), "collect", "--provider", "antigravity"])
+    assert cli.main(["--home", str(paths.home), "collect", "--provider", "antigravity"]) == 0
+    assert '"files_seen": 0' in capsys.readouterr().out
     with pytest.raises(SystemExit):
         cli.main(["--home", str(paths.home), "usage", "--by", "bogus"])
 

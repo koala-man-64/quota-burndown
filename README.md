@@ -88,6 +88,8 @@ The Claude usage poller is the one exception. On each poll it reads the OAuth ac
 
 ## Token usage ledger
 
+The token usage ledger tracks exact local token counts for Claude Code, Codex, and Antigravity transcripts at `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`. Its dashboard includes daily stacked model bars, token usage cards, efficiency tables, and recent requests with the raw text viewer. Live quota capacity and paid-credit plans remain limited to Codex and Claude.
+
 In the live dashboard, expand **View raw text** beneath a Recent requests row to load its recorded user prompt and response. All rows in the current dashboard snapshot are accessible; reload the page if a request has left that snapshot. Text is fetched on demand from local provider transcripts and is never added to the ledger, static HTML, or normal usage exports. The viewer preserves plain text and line breaks and excludes tool payloads and hidden reasoning. It does not reconstruct the full API request or conversation history. Missing sources, ambiguous matches, and read/display limits are reported explicitly; incomplete text is labeled partial. Static fallback pages do not offer the viewer.
 
 Request and prompt accounting lives in `usage.sqlite`. Re-scans are idempotent and raw provider accounting is preserved. Claude messages with the same API message ID collapse into one request; Codex cumulative token counts become request deltas. Dashboard uncached input subtracts cache-inclusive Codex input once; reasoning is a share of output.

@@ -15,8 +15,8 @@ from typing import Callable, Iterable
 
 from .util import iso, now_utc, parse_iso, to_local
 
-PROVIDERS = ("claude", "codex")
-PROVIDER_TITLES = {"claude": "Claude", "codex": "Codex"}
+PROVIDERS = ("claude", "codex", "antigravity")
+PROVIDER_TITLES = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity"}
 REQUEST = "request"
 PROMPT = "prompt"
 
@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_ts ON events (ts);
 CREATE INDEX IF NOT EXISTS events_provider_kind_ts ON events (provider, kind, ts);
+CREATE INDEX IF NOT EXISTS events_inferred_session ON events (provider, kind, session_id) WHERE input_tokens_inferred IS NOT NULL;
 CREATE TABLE IF NOT EXISTS scan_state (
   path TEXT PRIMARY KEY,
   size INTEGER NOT NULL,
@@ -119,11 +120,26 @@ def connect(path: Path) -> sqlite3.Connection:
 # -- write ----------------------------------------------------------------------------
 
 def upsert(conn: sqlite3.Connection, events: Iterable[Event]) -> int:
-    rows_ = [e.to_row() for e in events]
+    events_ = list(events)
+    rows_ = [e.to_row() for e in events_]
     if not rows_:
         return 0
+    exact_sessions = {
+        (event.provider, event.session_id)
+        for event in events_
+        if event.kind == REQUEST
+        and event.input_tokens_inferred is None
+        and event.total_tokens is not None
+        and event.session_id
+    }
     with conn:
         cur = conn.executemany(_UPSERT, rows_)
+        if exact_sessions:
+            conn.executemany(
+                "DELETE FROM events WHERE provider = ? AND kind = ? AND session_id = ? "
+                "AND input_tokens_inferred IS NOT NULL",
+                ((provider, REQUEST, session_id) for provider, session_id in exact_sessions),
+            )
     return cur.rowcount if cur.rowcount is not None and cur.rowcount >= 0 else len(rows_)
 
 

@@ -76,6 +76,10 @@ def codex_home() -> Path:
     return Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
 
 
+def antigravity_home() -> Path:
+    return Path(os.environ.get("ANTIGRAVITY_HOME") or (Path.home() / ".gemini" / "antigravity"))
+
+
 HISTORY_NAME = "plan-usage-history.json"
 
 
