@@ -19,7 +19,7 @@ from .usage_report import TOKEN_SLOTS, token_slots
 from .util import atomic_write_text, fmt_local, fmt_minutes, iso, now_utc, parse_iso, to_local
 
 STALE_MIN = 20
-PROVIDER_TITLES = {"claude": "Claude", "codex": "Codex", "codex-spark": "Codex Spark"}
+PROVIDER_TITLES = {"claude": "Claude", "codex": "Codex", "codex-spark": "Codex Spark", "antigravity": "Antigravity"}
 WINDOW_TITLES = {"5h": "5-hour session", "7d": "7-day (all models)"}
 FAMILY_TITLES = {"gpt": "GPT", "spark": "Spark", "fable": "Fable", "opus": "Opus", "sonnet": "Sonnet", "haiku": "Haiku"}
 STATUS_TEXT = {
@@ -68,8 +68,9 @@ def _x_of(data: ChartData, ts: datetime) -> float:
     return PAD_L + (CHART_W - PAD_L - PAD_R) * min(max(frac, 0.0), 1.0)
 
 
-def _y_of(used: float) -> float:
-    return PAD_T + (CHART_H - PAD_T - PAD_B) * (1 - min(max(used, 0.0), 100.0) / 100)
+def _y_of(value: float, y_max: float = 100.0) -> float:
+    scale = y_max if y_max > 0 else 100.0
+    return PAD_T + (CHART_H - PAD_T - PAD_B) * (1 - min(max(value, 0.0), scale) / scale)
 
 
 def axis_tokens(value: int) -> str:
@@ -91,7 +92,7 @@ def step_label(step: timedelta) -> str:
 
 def _token_y(data: ChartData, tokens: int) -> float:
     if not data.token_max:
-        return _y_of(0)
+        return _y_of(0, data.y_max)
     return PAD_T + (CHART_H - PAD_T - PAD_B) * (1 - min(tokens / data.token_max, 1.0))
 
 
@@ -107,14 +108,14 @@ def _clip(data: ChartData, line: charts.Line) -> tuple[float, float, float, floa
     if t1 == t0:
         if not (data.span_start <= t0 <= data.span_end):
             return None
-        return _x_of(data, t0), _y_of(v0), _x_of(data, t0), _y_of(v1)
+        return _x_of(data, t0), _y_of(v0, data.y_max), _x_of(data, t0), _y_of(v1, data.y_max)
     lo, hi = max(t0, data.span_start), min(t1, data.span_end)
     if hi <= lo:
         return None
     slope = (v1 - v0) / (t1 - t0).total_seconds()
     y_lo = v0 + slope * (lo - t0).total_seconds()
     y_hi = v0 + slope * (hi - t0).total_seconds()
-    return _x_of(data, lo), _y_of(y_lo), _x_of(data, hi), _y_of(y_hi)
+    return _x_of(data, lo), _y_of(y_lo, data.y_max), _x_of(data, hi), _y_of(y_hi, data.y_max)
 
 
 def chart_points(data: ChartData) -> list[dict]:
@@ -123,7 +124,8 @@ def chart_points(data: ChartData) -> list[dict]:
     out = []
     for segment in data.segments:
         for point in segment.points:
-            item = {"x": round(_x_of(data, point.ts), 1), "y": round(_y_of(point.used), 1), "t": charts.local_label(point.ts), "v": f"{point.used:.0f}%"}
+            value = f"{_n(round(point.used))} tokens" if data.y_unit == "tokens" else f"{point.used:.0f}%"
+            item = {"x": round(_x_of(data, point.ts), 1), "y": round(_y_of(point.used, data.y_max), 1), "t": charts.local_label(point.ts), "v": value}
             bar = _bar_at(data, point.ts)
             if bar is not None:
                 top = sorted(bar.by_model, key=lambda pair: -pair[1])
@@ -134,14 +136,15 @@ def chart_points(data: ChartData) -> list[dict]:
 
 
 def chart_svg(data: ChartData, chart_id: str, title: str) -> str:
-    plot_bottom = _y_of(0)
+    plot_bottom = _y_of(0, data.y_max)
     parts: list[str] = []
     for value in data.y_ticks:
-        y = _y_of(value)
+        y = _y_of(value, data.y_max)
         parts.append(f'<line class="grid" x1="{PAD_L}" y1="{y:.1f}" x2="{CHART_W - PAD_R}" y2="{y:.1f}"/>')
-        parts.append(f'<text class="lbl" x="{PAD_L - 8}" y="{y + 4:.1f}" text-anchor="end">{value}%</text>')
+        left_label = axis_tokens(round(value)) if data.y_unit == "tokens" else f"{value}%"
+        parts.append(f'<text class="lbl" x="{PAD_L - 8}" y="{y + 4:.1f}" text-anchor="end">{left_label}</text>')
         if data.token_max:
-            tokens = round(data.token_max * value / 100)
+            tokens = round(data.token_max * (value / data.y_max)) if data.y_max > 0 else 0
             parts.append(f'<text class="lbl tok-lbl" x="{CHART_W - PAD_R + 8}" y="{y + 4:.1f}" text-anchor="start">{esc(axis_tokens(tokens))}</text>')
     if data.active and data.now < data.span_end:
         x_now, x_end = _x_of(data, data.now), _x_of(data, data.span_end)
@@ -169,7 +172,7 @@ def chart_svg(data: ChartData, chart_id: str, title: str) -> str:
             )
 
     for segment in data.segments:
-        coords = [(_x_of(data, p.ts), _y_of(p.used)) for p in segment.points]
+        coords = [(_x_of(data, p.ts), _y_of(p.used, data.y_max)) for p in segment.points]
         if len(coords) == 1:
             coords.append(coords[0])
         line = " L ".join(f"{x:.1f} {y:.1f}" for x, y in coords)
@@ -194,7 +197,7 @@ def chart_svg(data: ChartData, chart_id: str, title: str) -> str:
             parts.append('<line class="proj-reset" x1="{:.1f}" y1="{:.1f}" x2="{:.1f}" y2="{:.1f}"/>'.format(*clipped))
     for ts, used, label in data.reset_markers:
         if data.span_start <= ts <= data.span_end:
-            cx, cy = _x_of(data, ts), _y_of(used)
+            cx, cy = _x_of(data, ts), _y_of(used, data.y_max)
             parts.append(f'<circle class="reset-marker" cx="{cx:.1f}" cy="{cy:.1f}" r="3.5"><title>{esc(label)}</title></circle>')
             anchor = "end" if cx > CHART_W * 0.75 else "start"
             dx = -8 if anchor == "end" else 8
@@ -218,17 +221,19 @@ def chart_svg(data: ChartData, chart_id: str, title: str) -> str:
 
     end = data.end_point
     if end is not None:
-        x, y = _x_of(data, end.ts), _y_of(end.used)
+        x, y = _x_of(data, end.ts), _y_of(end.used, data.y_max)
         parts.append(f'<circle class="end-ring" cx="{x:.1f}" cy="{y:.1f}" r="4.5"/>')
         parts.append(f'<circle class="end-dot" cx="{x:.1f}" cy="{y:.1f}" r="3"/>')
         anchor = "end" if x > CHART_W * 0.85 else "start"
         dx = -10 if anchor == "end" else 10
-        parts.append(f'<text class="end-lbl" x="{x + dx:.1f}" y="{y - 8:.1f}" text-anchor="{anchor}">{end.used:.0f}%</text>')
+        end_label = _n(round(end.used)) if data.y_unit == "tokens" else f"{end.used:.0f}%"
+        parts.append(f'<text class="end-lbl" x="{x + dx:.1f}" y="{y - 8:.1f}" text-anchor="{anchor}">{end_label}</text>')
 
     parts.append(f'<line class="crosshair" x1="{PAD_L}" y1="{PAD_T}" x2="{PAD_L}" y2="{plot_bottom:.1f}"/>')
     parts.append(f'<line class="crosshair crosshair-y" x1="{PAD_L}" y1="{plot_bottom:.1f}" x2="{CHART_W - PAD_R}" y2="{plot_bottom:.1f}"/>')
     parts.append(f'<circle class="hover-dot" cx="{PAD_L}" cy="{plot_bottom:.1f}" r="3.5"/>')
-    label = f"Percent of the {esc(title)} window used, {esc(data.span_label)}"
+    label = (f"Cumulative tokens for {esc(title)}, {esc(data.span_label)}" if data.y_unit == "tokens"
+             else f"Percent of the {esc(title)} window used, {esc(data.span_label)}")
     return (
         f'<svg class="chart" viewBox="0 0 {CHART_W} {CHART_H}" role="img" tabindex="0" aria-label="{label}" '
         f'data-chart="{esc(chart_id)}" data-w="{CHART_W}" data-h="{CHART_H}">' + "".join(parts) + "</svg>"
@@ -297,11 +302,12 @@ def token_table_html(data: ChartData) -> str:
     )
 
 
-def chart_table_html(points: list[dict]) -> str:
+def chart_table_html(data: ChartData, points: list[dict]) -> str:
     rows = "".join(f"<tr><td>{esc(p['t'])}</td><td>{esc(p['v'])}</td></tr>" for p in points)
+    value_header = "cumulative tokens" if data.y_unit == "tokens" else "% used"
     return (
         f'<details class="chart-table"><summary>{len(points)} plotted readings</summary>'
-        f'<table class="usage"><thead><tr><th>time</th><th>% used</th></tr></thead><tbody>{rows}</tbody></table></details>'
+        f'<table class="usage"><thead><tr><th>time</th><th>{value_header}</th></tr></thead><tbody>{rows}</tbody></table></details>'
     )
 
 
@@ -310,11 +316,14 @@ def chart_figure_html(data: ChartData, chart_id: str, title: str) -> str:
     points = chart_points(data)
     reset = next((f"resets {fmt_local(m.ts)}" for m in data.resets if m.current), None)
     payload = json.dumps({"points": points, "reset": reset}, separators=(",", ":")).replace("</", "<\\/")
-    heading = f"% used, {data.span_label}"
+    heading = (f"cumulative tokens, {data.span_label}" if data.y_unit == "tokens"
+               else f"% used, {data.span_label}")
     if data.token_step is not None:
         heading += f"; bars: tokens per {step_label(data.token_step)} (right axis)"
     efficiency = data.token_efficiency
-    if efficiency is None:
+    if data.y_unit == "tokens":
+        metric = '<p class="note token-efficiency">Cumulative exact tokens recorded locally per 7-day cycle (Monday 00:00 local). Dashed line shows prior week’s pace; Antigravity does not report live quota percentages.</p>'
+    elif efficiency is None:
         metric = '<p class="note token-efficiency">Recorded tokens per 1 percentage point used: unavailable. It needs a measured increase and matching recorded tokens.</p>'
     else:
         metric = (
@@ -328,7 +337,7 @@ def chart_figure_html(data: ChartData, chart_id: str, title: str) -> str:
         f'data-domain-start="{esc(data.span_start.isoformat())}" data-domain-end="{esc(data.span_end.isoformat())}">'
         f'<h4>{esc(heading)}</h4>{chart_svg(data, chart_id, title)}'
         f'<script type="application/json" class="chart-data" data-for="{esc(chart_id)}">{payload}</script>'
-        f"{token_legend_html(data)}{metric}{chart_table_html(points)}{token_table_html(data)}</figure>"
+        f"{token_legend_html(data)}{metric}{chart_table_html(data, points)}{token_table_html(data)}</figure>"
     )
 
 
@@ -2005,6 +2014,22 @@ def chart_usage(usage_db: Path | None, now: datetime, burndowns: list[Burndown])
     return [(ledger.row_ts(row), row["model"] or "", int(row["total_tokens"])) for row in rows]
 
 
+def antigravity_chart_usage(usage_db: Path | None, now: datetime) -> list[tuple[datetime, str, int]]:
+    """Exact Antigravity requests in the bounded two-cycle chart lookback."""
+    if usage_db is None or not usage_db.exists():
+        return []
+    conn = ledger.connect(usage_db)
+    try:
+        rows = conn.execute(
+            "SELECT ts, model, total_tokens FROM events WHERE kind = ? AND provider = ? "
+            "AND total_tokens IS NOT NULL AND input_tokens_inferred IS NULL AND ts >= ?",
+            (ledger.REQUEST, "antigravity", iso(now - timedelta(days=15))),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [(ledger.row_ts(row), row["model"] or "", int(row["total_tokens"])) for row in rows]
+
+
 def provider_slots(usage_db: Path | None, now: datetime) -> dict[str, dict[str, int]]:
     """The color slot of every model, shared by the history and daily charts; empty when
     the ledger is unreadable, which leaves each chart to assign its own."""
@@ -2018,6 +2043,27 @@ def provider_slots(usage_db: Path | None, now: datetime) -> dict[str, dict[str, 
             conn.close()
     except sqlite3.Error:
         return {}
+
+
+def token_history_card_html(
+    data: ChartData, summary: charts.TokenHistorySummary, chart_id: str,
+) -> str:
+    projection = "~" + _n(round(summary.projected_end)) if summary.projected_end is not None else "—"
+    projection_label = "projected week total" if summary.projected_end is not None else "too early to project"
+    stats = (
+        f'<div><b>{_n(summary.current_tokens)}</b><span>tokens this week</span></div>'
+        f'<div><b>{_n(summary.previous_tokens) if summary.previous_tokens else "—"}</b><span>last week total</span></div>'
+        f'<div><b>{esc(fmt_minutes(summary.remaining_min))}</b><span>left, resets {esc(fmt_local(summary.cycle_end))}</span></div>'
+        f'<div><b>{esc(projection)}</b><span>{esc(projection_label)}</span></div>'
+    )
+    return (
+        '<article class="card token-history-card" data-provider="antigravity">'
+        '<header><h3>7-day (Antigravity)</h3><span class="badge status-badge">exact tokens</span></header>'
+        f'<div class="stats">{stats}</div>'
+        f'{chart_figure_html(data, chart_id, "7-day (Antigravity)")}'
+        f'<div class="foot">exact tokens from local transcripts (no live quota % reported), '
+        f'{summary.current_requests:,} requests this week</div></article>'
+    )
 
 
 def render_html(
@@ -2041,12 +2087,17 @@ def render_html(
     # One grid cell per weekly chart
     weekly = [bd for bd in burndowns if bd.window_min != 300]
     usage = chart_usage(usage_db, now, weekly)
-    slots = provider_slots(usage_db, now) if usage else {}
+    slots = provider_slots(usage_db, now) if usage_db is not None else {}
     cells = [(history_group(bd), card_html(bd, by_key.get(bd.key, []), now, f"c{index}", usage,
                                            issue=collector_issue(capacity, bd.provider),
                                            slots=slots.get(bd.provider)))
              for index, bd in enumerate(weekly, 1)]
-    chart_count = len(weekly)
+    antigravity_usage = antigravity_chart_usage(usage_db, now)
+    built = charts.build_token_history("antigravity", antigravity_usage, now, slots.get("antigravity"))
+    if built is not None:
+        ag_data, ag_summary = built
+        cells.append(("antigravity", token_history_card_html(ag_data, ag_summary, f"c{len(cells) + 1}")))
+    chart_count = len(cells)
     sections = [
         f'<section class="provider"><h2>{esc(PROVIDER_TITLES.get(group, group))} history</h2>'
         f'<div class="cards">{card}</div></section>'
