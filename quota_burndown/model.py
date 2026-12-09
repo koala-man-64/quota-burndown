@@ -10,12 +10,13 @@ ON_PACE_BAND = 2.0          # percentage points either side of pace that still c
 TOO_EARLY_FRACTION = 0.03   # projections need at least this fraction of the window elapsed
 RESET_TOLERANCE_S = 180     # readings whose reset times differ by less than this describe the same window
 HIDE_EXPIRED_AFTER_MIN = 1440  # drop windows that ended more than a day ago from the current view
-PROVIDER_ORDER = {"claude": 0, "codex": 1}
+PROVIDER_ORDER = {"claude": 0, "codex": 1, "antigravity": 2}
 SOURCE_RANK = {
     "api": 4,
     "statusline": 4,
     "oauth-usage": 4,
     "app-server": 4,
+    "agy-cli": 4,
     "rollout": 3,
     "desktop": 2,
     "desktop-history": 1,
@@ -99,6 +100,14 @@ def canonical_sample(sample: Sample) -> Sample | None:
     if sample.provider == "claude":
         aliases = {"300m": ("5h", 300), "300m:claude": ("5h", 300),
                    "10080m": ("7d", 10080), "10080m:claude": ("7d", 10080)}
+        alias = aliases.get(sample.window.lower())
+        if alias and sample.window_min == alias[1]:
+            return replace(sample, window=alias[0])
+        return sample
+    if sample.provider == "antigravity":
+        if sample.source != "agy-cli":
+            return None
+        aliases = {"300m:gemini": ("5h:gemini", 300), "10080m:gemini": ("7d:gemini", 10080)}
         alias = aliases.get(sample.window.lower())
         if alias and sample.window_min == alias[1]:
             return replace(sample, window=alias[0])
