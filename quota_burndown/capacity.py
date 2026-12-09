@@ -82,8 +82,11 @@ class Observation:
 
 def valid_observation(item: Observation, now: datetime) -> bool:
     try:
+        provider_ok = item.provider in ("codex", "claude") or (
+            item.provider == "antigravity" and item.source == "agy-cli"
+        )
         return bool(
-            item.provider in ("codex", "claude")
+            provider_ok
             and item.account_scope and item.limit_id and item.window
             and type(item.window_min) is int and item.window_min > 0
             and item.observed_at and item.received_at
@@ -101,10 +104,10 @@ def freshness_seconds(source: str) -> int:
     if source in ("desktop", "claude_desktop", "desktop-history"):
         return 1200
     # Polled every five minutes; two intervals tolerate one missed poll.
-    return 600 if source == "oauth-usage" else 60
+    return 600 if source in ("oauth-usage", "agy-cli") else 60
 
 
-SOURCE_RANK = {"app-server": 4, "statusline": 3, "oauth-usage": 3, "rollout": 2, "desktop-history": 1}
+SOURCE_RANK = {"app-server": 4, "agy-cli": 4, "statusline": 3, "oauth-usage": 3, "rollout": 2, "desktop-history": 1}
 FABLE_WEEKLY_UNAVAILABLE = "Supported Claude status-line and desktop history sources do not report Fable weekly quota."
 _RESET_RANK = {"reported": 2, "inferred": 1, "unknown": 0}
 
@@ -142,6 +145,10 @@ def provider_groups(pools: list[dict]) -> list[dict]:
             ("current-session", "Current session · 5-hour", "claude", 300),
             ("all-models-weekly", "All models · weekly", "claude", 10080),
             ("fable-weekly", "Fable · weekly", None, 10080),
+        )),
+        ("antigravity", "Antigravity", (
+            ("gemini-five-hour", "Gemini · 5-hour", "gemini", 300),
+            ("gemini-weekly", "Gemini · weekly", "gemini", 10080),
         )),
     )
     groups = []
@@ -280,7 +287,7 @@ class CapacityState:
         self.models: dict[str, set[str]] = {}
         self.active_accounts: dict[str, str] = {}
         self.accepted: list[Observation] = []
-        self.health = {p: {"state": "starting", "last_error": None} for p in ("codex", "claude")}
+        self.health = {p: {"state": "starting", "last_error": None} for p in ("codex", "claude", "antigravity")}
         self.revision = 0
         self.snapshot: dict = {}
         self.reserve_pct = 10
@@ -289,7 +296,7 @@ class CapacityState:
         saved_credits = read_json(home / "reset_credits.json", {})
         if isinstance(saved_credits, dict):
             for pk, cr_list in saved_credits.items():
-                if isinstance(cr_list, list) and str(pk).split(":", 1)[0] in ("codex", "claude"):
+                if isinstance(cr_list, list) and str(pk).split(":", 1)[0] in ("codex", "claude", "antigravity"):
                     parsed_cr = []
                     for c in cr_list:
                         item = dict(c)
@@ -302,7 +309,7 @@ class CapacityState:
         if isinstance(saved, dict):
             raw_accounts = saved.get("active_accounts", {})
             if isinstance(raw_accounts, dict):
-                self.active_accounts = {k: v for k, v in raw_accounts.items() if k in ("codex", "claude")}
+                self.active_accounts = {k: v for k, v in raw_accounts.items() if k in ("codex", "claude", "antigravity")}
         for entry in saved.get("windows", []) if isinstance(saved, dict) else []:
             try:
                 items = [Observation.from_dict(v) for v in entry["history"]]
@@ -452,7 +459,7 @@ class CapacityState:
                 "provider_groups": provider_groups(list(pools.values())),
                 "service_state": "running", "restored_from_disk": self.restored,
                 "provider_states": {p: "observed" if any(v["provider"] == p and v["windows"] for v in pools.values()) else "unknown"
-                                    for p in ("codex", "claude")},
+                                    for p in ("codex", "claude", "antigravity")},
             }
             def signature(value):
                 result = copy.deepcopy(value)

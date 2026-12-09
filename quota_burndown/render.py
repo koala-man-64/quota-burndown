@@ -934,7 +934,7 @@ def capacity_matrix_html(capacity: dict | None, live: bool = False) -> str:
     def provider_state(name):
         value = provider_states.get(name, "unknown")
         return value.get("state", "unknown") if isinstance(value, dict) else value
-    provider_text = ", ".join(f"{name}: {provider_state(name)}" for name in ("codex", "claude"))
+    provider_text = ", ".join(f"{name}: {provider_state(name)}" for name in ("codex", "claude", "antigravity"))
     return (
         '<section id="capacity" class="capacity" aria-live="polite"><header><h2>Capacity</h2>'
         f'<span id="capacity-state" class="badge">{esc(mode)} · rev {esc(capacity.get("revision", "?"))}</span></header>'
@@ -1395,7 +1395,7 @@ CAPACITY_SCRIPT = """
     var observation=document.getElementById('capacity-observation-state');
     if(observation){
       var states=snapshot.provider_states || {}, health=snapshot.collector_health || {};
-      observation.textContent='Pools are shared allowances. Models show membership only. Unreported in-flight usage: unknown. Provider observations: ' + ['codex','claude'].map(function(p){return p + ': ' + text(typeof states[p] === 'object' ? states[p].state : states[p]);}).join(', ') + '. Collector health: ' + Object.keys(health).map(function(p){return p + ': ' + text(health[p].state);}).join(', ');
+      observation.textContent='Pools are shared allowances. Models show membership only. Unreported in-flight usage: unknown. Provider observations: ' + ['codex','claude','antigravity'].map(function(p){return p + ': ' + text(typeof states[p] === 'object' ? states[p].state : states[p]);}).join(', ') + '. Collector health: ' + Object.keys(health).map(function(p){return p + ': ' + text(health[p].state);}).join(', ');
     }
     Array.prototype.forEach.call(section.querySelectorAll('[data-reserve]'),function(b){b.classList.toggle('on', Number(b.getAttribute('data-reserve')) === Number((snapshot.policy || {}).reserve_pct));});
     ageStarted = Date.now(); tickAges();
@@ -2086,17 +2086,22 @@ def render_html(
 
     # One grid cell per weekly chart
     weekly = [bd for bd in burndowns if bd.window_min != 300]
-    usage = chart_usage(usage_db, now, weekly)
     slots = provider_slots(usage_db, now) if usage_db is not None else {}
-    cells = [(history_group(bd), card_html(bd, by_key.get(bd.key, []), now, f"c{index}", usage,
+    usage_by_provider = {
+        provider: chart_usage(usage_db, now, [bd for bd in weekly if bd.provider == provider])
+        for provider in dict.fromkeys(bd.provider for bd in weekly)
+    }
+    cells = [(history_group(bd), card_html(bd, by_key.get(bd.key, []), now, f"c{index}",
+                                           usage_by_provider.get(bd.provider),
                                            issue=collector_issue(capacity, bd.provider),
                                            slots=slots.get(bd.provider)))
              for index, bd in enumerate(weekly, 1)]
-    antigravity_usage = antigravity_chart_usage(usage_db, now)
-    built = charts.build_token_history("antigravity", antigravity_usage, now, slots.get("antigravity"))
-    if built is not None:
-        ag_data, ag_summary = built
-        cells.append(("antigravity", token_history_card_html(ag_data, ag_summary, f"c{len(cells) + 1}")))
+    if not any(bd.provider == "antigravity" for bd in weekly):
+        antigravity_usage = antigravity_chart_usage(usage_db, now)
+        built = charts.build_token_history("antigravity", antigravity_usage, now, slots.get("antigravity"))
+        if built is not None:
+            ag_data, ag_summary = built
+            cells.append(("antigravity", token_history_card_html(ag_data, ag_summary, f"c{len(cells) + 1}")))
     chart_count = len(cells)
     sections = [
         f'<section class="provider"><h2>{esc(PROVIDER_TITLES.get(group, group))} history</h2>'

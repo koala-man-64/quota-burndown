@@ -582,3 +582,43 @@ def run_claude_oauth(
             backoff = min(backoff * 2, CLAUDE_OAUTH_MAX_BACKOFF_S)
             health("claude_oauth", "degraded", exc.__class__.__name__)
         if stop.wait(min(wait, CLAUDE_OAUTH_MAX_BACKOFF_S)): return
+
+
+ANTIGRAVITY_INTERVAL_S = 300.0
+ANTIGRAVITY_MAX_BACKOFF_S = 1800.0
+
+
+def run_antigravity(
+    stop: threading.Event,
+    publish: Callable[[list[Observation]], None],
+    health: Callable[[str, str, str | None], None],
+    fetch: Callable[[], dict] | None = None,
+) -> None:
+    """Poll Antigravity's live quota via `agy usage --json` every five minutes.
+    Errors back off up to 30 minutes and never stop other collectors."""
+    from .providers import antigravity
+
+    fetch = fetch or antigravity.fetch
+    backoff = ANTIGRAVITY_INTERVAL_S
+    health("antigravity", "starting", None)
+    while not stop.is_set():
+        wait = ANTIGRAVITY_INTERVAL_S
+        try:
+            data = fetch()
+            readings = antigravity.observations_from_usage(data, account_scope=_scope("local"), observed_at=_now())
+            if readings:
+                publish(readings)
+                health("antigravity", "healthy", None)
+            else:
+                health("antigravity", "degraded", "agy usage response had no Gemini windows")
+            backoff = ANTIGRAVITY_INTERVAL_S
+        except antigravity.Unavailable as exc:
+            health("antigravity", "unavailable", exc.reason)
+            wait = backoff
+            backoff = min(backoff * 2, ANTIGRAVITY_MAX_BACKOFF_S)
+        except (OSError, ValueError, TypeError) as exc:
+            health("antigravity", "degraded", exc.__class__.__name__)
+            wait = backoff
+            backoff = min(backoff * 2, ANTIGRAVITY_MAX_BACKOFF_S)
+        if stop.wait(min(wait, ANTIGRAVITY_MAX_BACKOFF_S)):
+            return

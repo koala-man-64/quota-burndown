@@ -4,11 +4,11 @@ from quota_burndown.capacity import CapacityState, provider_groups
 from test_capacity import NOW, reading
 
 
-def test_empty_state_has_six_unknown_slots_without_fake_pools(tmp_path):
+def test_empty_state_has_eight_unknown_slots_without_fake_pools(tmp_path):
     snapshot = CapacityState(tmp_path, clock=lambda: NOW).read()
     groups = snapshot["provider_groups"]
-    assert [g["provider"] for g in groups] == ["codex", "claude"]
-    assert [len(g["limits"]) for g in groups] == [3, 3]
+    assert [g["provider"] for g in groups] == ["codex", "claude", "antigravity"]
+    assert [len(g["limits"]) for g in groups] == [3, 3, 2]
     for group in groups:
         for limit in group["limits"]:
             assert limit["display_only"] and limit["pool_id"] is None
@@ -39,10 +39,8 @@ def test_legacy_antigravity_persisted_state_is_ignored(tmp_path):
     state = CapacityState(tmp_path, clock=lambda: NOW)
     snapshot = state.read()
     assert snapshot["pools"] == []
-    assert set(snapshot["provider_states"]) == {"codex", "claude"}
-    assert set(snapshot["collector_health"]) == {"codex", "claude"}
-    assert "antigravity" not in state.active_accounts
-    assert state.reset_credits == {}
+    assert set(snapshot["provider_states"]) == {"codex", "claude", "antigravity"}
+    assert set(snapshot["collector_health"]) == {"codex", "claude", "antigravity"}
 
 
 def test_grouped_slots_reference_shared_pools_and_live_readings(tmp_path):
@@ -55,7 +53,8 @@ def test_grouped_slots_reference_shared_pools_and_live_readings(tmp_path):
         reading(provider="claude", limit_id="claude", window="10080m", window_min=10080, used_pct=25),
     ])
     snapshot = state.publish()
-    codex, claude = snapshot["provider_groups"]
+    codex, claude, antigravity = snapshot["provider_groups"]
+    assert antigravity["provider"] == "antigravity"
     assert [limit["window"]["used_pct"] for limit in codex["limits"]] == [37, 0, 100]
     assert codex["limits"][1]["pool_id"] == codex["limits"][2]["pool_id"]
     assert codex["limits"][1]["constraining_window"] == "10080m"

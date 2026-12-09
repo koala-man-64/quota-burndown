@@ -106,7 +106,7 @@ def test_capacity_matrix_uses_real_snapshot_provider_states(tmp_path):
     state.ingest([Observation("codex", "scope", "codex", "300m", 300, 12,
                   NOW + timedelta(hours=3), NOW, NOW, "app-server")])
     html = render.capacity_matrix_html(state.publish(), live=True)
-    assert "Provider observations: codex: observed, claude: unknown" in html
+    assert "Provider observations: codex: observed, claude: unknown, antigravity: unknown" in html
     assert "constraining: 300m" in html
 
 
@@ -118,9 +118,10 @@ def test_capacity_matrix_renders_all_requested_slots_from_capacity_state(tmp_pat
                   NOW + timedelta(days=7), NOW - timedelta(seconds=12), NOW, "app-server")])
     html = render.capacity_matrix_html(state.publish(), live=True)
     for label in ("General weekly", "GPT-5.3-Codex-Spark · 5-hour", "GPT-5.3-Codex-Spark · weekly",
-                  "Current session · 5-hour", "All models · weekly", "Fable · weekly"):
+                  "Current session · 5-hour", "All models · weekly", "Fable · weekly",
+                  "Gemini · 5-hour", "Gemini · weekly"):
         assert label in html
-    assert "Antigravity" not in html and "Gemini" not in html
+    assert "Antigravity" in html and "Gemini" in html
     assert "Supported Claude status-line and desktop history sources do not report Fable" in html
     assert "data-freshness-deadline=" in html and "reset: reported; observation: reported" in html
 
