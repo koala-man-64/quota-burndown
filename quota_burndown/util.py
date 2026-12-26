@@ -74,7 +74,7 @@ def fmt_minutes(minutes: float) -> str:
 REPLACE_RETRY_S = 2.0
 
 
-def _replace(src: str, dst: Path) -> None:
+def replace_file(src: str | Path, dst: Path) -> None:
     deadline = time.monotonic() + REPLACE_RETRY_S
     while True:
         try:
@@ -86,13 +86,34 @@ def _replace(src: str, dst: Path) -> None:
             time.sleep(0.01)
 
 
+_replace = replace_file
+
+
+def _fsync_dir(path: Path) -> None:
+    if os.name == "nt":
+        return
+    try:
+        dir_fd = os.open(str(path), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(dir_fd)
+
+
 def atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
-        _replace(tmp, path)
+            fh.flush()
+            os.fsync(fh.fileno())
+        replace_file(tmp, path)
+        _fsync_dir(path.parent)
     except BaseException:
         try:
             os.unlink(tmp)

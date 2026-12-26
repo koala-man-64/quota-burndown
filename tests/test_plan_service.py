@@ -102,3 +102,41 @@ def test_cached_forecast_survives_a_newer_credit_report(running):
     assert result["observations"]["codex"]["observed_at"] != cached["observations"]["codex"]["observed_at"]
     assert result["plans"]["codex"]["forecast"]["available"]
 
+
+def test_service_recovers_from_nul_filled_state_files(paths):
+    (paths.home / "credit-plans.json").write_bytes(b"\x00" * 620)
+    (paths.home / "capacity-state.json").write_bytes(b"\x00" * 1024)
+    (paths.home / "capacity.json").write_bytes(b"\x00" * 512)
+    service = CapacityService(paths, collectors=False)
+    service._ledger = lambda: service.stop_event.wait(30)
+    server = make_server(service, port=0)
+    service.start()
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        assert service.plans.corrupt_backup is not None
+        assert service.plans.corrupt_backup.read_bytes() == b"\x00" * 620
+        status, plans = request(server)
+        assert status == 200
+        assert plans["revision"] == 0
+        assert plans["plans"] == {"codex": None, "claude": None}
+
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=4)
+        conn.request("GET", "/v1/capacity")
+        resp = conn.getresponse()
+        capacity = json.loads(resp.read())
+        conn.close()
+        assert resp.status == 200
+        assert capacity["collector_health"]["plans"]["state"] == "recovered"
+        assert "JSONDecodeError" in capacity["collector_health"]["plans"]["last_error"]
+
+        save_status, saved = request(server, "POST", {"expected_revision": 0, "provider": "codex", "plan": plan()})
+        assert save_status == 200
+        assert saved["revision"] == 1
+        assert json.loads((paths.home / "credit-plans.json").read_text(encoding="utf-8"))["revision"] == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        service.close()
+        thread.join(2)
+

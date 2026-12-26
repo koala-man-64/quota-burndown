@@ -237,3 +237,45 @@ def test_transition_respects_replenishment():
                           Decimal(5), Decimal(100), Decimal(5)) is None
     assert _transition_at(NOW, NOW+timedelta(hours=12), reset, 60,
                           Decimal(5), Decimal(100), Decimal(10)) == "2026-10-07T12:30:00Z"
+
+
+@pytest.mark.parametrize("raw", [
+    pytest.param(b"\x00" * 620, id="nul-filled"),
+    pytest.param(b"", id="empty"),
+    pytest.param(b'{"revision": 1', id="truncated-json"),
+    pytest.param(b"\xff\xfe\x00", id="invalid-utf8"),
+    pytest.param(b'{"revision": true, "plans": {}}', id="bool-revision"),
+    pytest.param(b'{"revision": -1, "plans": {}}', id="negative-revision"),
+    pytest.param(b'{"revision": 0, "plans": []}', id="non-dict-plans"),
+    pytest.param(b'{"revision": 1, "plans": {"codex": {"amount": "5"}}, "observations": {}, "tracking": {}}', id="incomplete-plan"),
+])
+def test_corrupt_state_file_is_quarantined_and_recovered(tmp_path, capsys, raw):
+    path = tmp_path / "credit-plans.json"
+    path.write_bytes(raw)
+    state = PlanState(tmp_path, lambda: NOW)
+    assert state.snapshot()["revision"] == 0
+    assert state.snapshot()["plans"] == {"codex": None, "claude": None}
+    assert state.recovery_error is not None
+    assert state.corrupt_backup is not None
+    assert state.corrupt_backup.exists()
+    assert state.corrupt_backup.read_bytes() == raw
+    assert not path.exists()
+    assert "warning: ignoring corrupt" in capsys.readouterr().err
+
+    saved = state.apply({"expected_revision": 0, "provider": "codex", "plan": plan()})
+    assert saved["revision"] == 1
+    reloaded = PlanState(tmp_path, lambda: NOW)
+    assert reloaded.recovery_error is None
+    assert reloaded.corrupt_backup is None
+    assert reloaded.snapshot()["plans"]["codex"]["amount"] == "3.50"
+
+
+def test_repeated_corrupt_quarantine_preserves_prior_backup(tmp_path):
+    path = tmp_path / "credit-plans.json"
+    path.write_bytes(b"\x00" * 16)
+    first = PlanState(tmp_path, lambda: NOW)
+    path.write_bytes(b"{broken")
+    second = PlanState(tmp_path, lambda: NOW)
+    assert first.corrupt_backup != second.corrupt_backup
+    assert first.corrupt_backup.read_bytes() == b"\x00" * 16
+    assert second.corrupt_backup.read_bytes() == b"{broken"
