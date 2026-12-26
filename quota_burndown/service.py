@@ -75,6 +75,9 @@ class CapacityService:
         self.paths = paths
         self.state = CapacityState(paths.home, clock=clock)
         self.plans = PlanState(paths.home, clock=clock)
+        if self.plans.recovery_error:
+            self.state.set_health("plans", "recovered", self.plans.recovery_error)
+            self.state.publish()
         self._credit_forecast = {}
         self._page_wakeup = threading.Event()
         self.store = Store(paths)

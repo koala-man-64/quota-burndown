@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import json
 import sqlite3
+import sys
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -18,7 +19,7 @@ from typing import Callable
 from . import ledger
 from .charts import pool_member, token_efficiency
 from .store import Sample
-from .util import atomic_write_text, iso, now_utc, parse_iso
+from .util import atomic_write_text, iso, now_utc, parse_iso, replace_file
 
 PROVIDERS = ("codex", "claude")
 UNITS = {"codex": "credits", "claude": "USD"}
@@ -113,13 +114,50 @@ class PlanState:
         self.home, self.clock = Path(home), clock
         self.path = self.home / "credit-plans.json"
         self._lock = threading.RLock()
-        self._state = {"revision": 0, "plans": {}, "observations": {}, "tracking": {}}
-        if self.path.exists():
-            saved = json.loads(self.path.read_text(encoding="utf-8"))
-            if not isinstance(saved, dict) or not isinstance(saved.get("revision"), int):
+        self._state = self._empty_state()
+        self.corrupt_backup: Path | None = None
+        self.recovery_error: str | None = None
+        try:
+            raw = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return
+        except UnicodeDecodeError as exc:
+            self._recover_corrupt(exc)
+            return
+        try:
+            saved = json.loads(raw)
+            if (not isinstance(saved, dict)
+                    or type(saved.get("revision")) is not int
+                    or saved["revision"] < 0
+                    or any(key in saved and not isinstance(saved[key], dict)
+                           for key in ("plans", "observations", "tracking"))):
                 raise ValueError("invalid credit plan state")
             self._state = {key: copy.deepcopy(saved.get(key, default)) for key, default in
-                           self._state.items()}
+                           self._empty_state().items()}
+            self.snapshot()
+        except (ValueError, TypeError, KeyError, AttributeError, InvalidOperation, ZeroDivisionError) as exc:
+            self._state = self._empty_state()
+            self._recover_corrupt(exc)
+
+    @staticmethod
+    def _empty_state() -> dict:
+        return {"revision": 0, "plans": {}, "observations": {}, "tracking": {}}
+
+    def _recover_corrupt(self, exc: Exception) -> None:
+        stamp = _utc(self.clock()).strftime("%Y%m%dT%H%M%SZ")
+        backup = self.path.with_name(f"{self.path.name}.corrupt.{stamp}")
+        suffix = 1
+        while backup.exists():
+            backup = self.path.with_name(f"{self.path.name}.corrupt.{stamp}.{suffix}")
+            suffix += 1
+        try:
+            replace_file(str(self.path), backup)
+            self.corrupt_backup = backup
+        except OSError:
+            self.corrupt_backup = None
+        self.recovery_error = f"{type(exc).__name__}: {exc}"
+        location = f"; quarantined to {self.corrupt_backup}" if self.corrupt_backup else ""
+        print(f"warning: ignoring corrupt {self.path} ({self.recovery_error}){location}", file=sys.stderr)
 
     def _write(self, state: dict) -> None:
         atomic_write_text(self.path, json.dumps(state, separators=(",", ":"), sort_keys=True))
