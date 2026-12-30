@@ -91,3 +91,16 @@ def test_task_exists_disabled_reported(monkeypatch, tmp_path):
     result = install.install_service(apply=True)
     assert "is Disabled" in result
     assert shortcut.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows autostart")
+def test_service_task_runs_at_normal_priority(monkeypatch, tmp_path):
+    calls = []
+    def run(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(install.subprocess, "run", run)
+    monkeypatch.setattr(install, "startup_shortcut", lambda: tmp_path / "service.lnk")
+    install.install_service(apply=True)
+    settings = calls[0][-1].split("New-ScheduledTaskSettingsSet", 1)[1].split(";", 1)[0]
+    assert settings.rstrip().endswith("-Priority 4")

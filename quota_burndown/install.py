@@ -208,7 +208,10 @@ def install_service(apply: bool = False, home: str | None = None) -> str:
         "$t = New-ScheduledTaskTrigger -AtLogOn; "
         "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
         "-StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) "
-        "-RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1); "
+        "-RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) "
+        # The default priority, 7, runs the service below normal for CPU, disk and memory, so a
+        # busy machine starves the dashboard build. 4 is normal for all three; 5 and 6 still lower memory.
+        "-Priority 4; "
         "try { "
         f"  Register-ScheduledTask -TaskName '{SERVICE_TASK_NAME}' -Action $a -Trigger $t -Settings $s -Force | Out-Null "
         "} catch { "
