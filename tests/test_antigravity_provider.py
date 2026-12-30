@@ -82,8 +82,19 @@ def test_fetch_parses_cli_json_and_handles_errors(tmp_path):
     fake.write_text("", encoding="utf-8")
 
     ok = subprocess.CompletedProcess([str(fake), "usage", "--json"], 0, stdout=json.dumps(SAMPLE_PAYLOAD), stderr="")
-    with patch("quota_burndown.providers.antigravity.subprocess.run", return_value=ok):
+    with patch("quota_burndown.providers.antigravity.subprocess.run", return_value=ok) as run_mock:
         assert antigravity.fetch(binary=str(fake))["status"] == "SUCCESS"
+        assert antigravity.DEFAULT_TIMEOUT_S == 60.0
+        _, kwargs = run_mock.call_args
+        assert kwargs["timeout"] == 60.0
+        assert kwargs["stdin"] is subprocess.DEVNULL
+
+    with patch(
+        "quota_burndown.providers.antigravity.subprocess.run",
+        side_effect=subprocess.TimeoutExpired([str(fake), "usage", "--json"], 60.0),
+    ):
+        with pytest.raises(antigravity.Unavailable, match="timed out after 60s"):
+            antigravity.fetch(binary=str(fake))
 
     bad = subprocess.CompletedProcess([str(fake), "usage", "--json"], 1, stdout="", stderr="not signed in")
     with patch("quota_burndown.providers.antigravity.subprocess.run", return_value=bad):
