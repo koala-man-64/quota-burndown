@@ -37,6 +37,8 @@ PROJECTED_STATUSES = ("over", "under", "on-pace", "early")
 QUOTA_COLLECTORS = {"claude": ("claude_oauth", "claude"), "codex": ("codex",)}
 HEALTHY_STATES = ("healthy", "watching", "starting", "unsupported")
 CHART_W, CHART_H = 800, 320
+MAIN_LINE = "All models"  # names the main line once a second limit shares its chart
+END_LABEL_GAP = 20
 PAD_L, PAD_R, PAD_T, PAD_B = 48, 56, 30, 30
 
 
@@ -58,6 +60,10 @@ def window_title(window: str) -> str:
         stem = {"5h": "5-hour session", "7d": "7-day"}.get(base, base)
         return f"{stem} ({family_title(scope)})"
     return window
+
+
+def _overlay_name(bd: Burndown) -> str:
+    return family_title(bd.window.partition(":")[2])
 
 
 # -- usage chart -----------------------------------------------------------------------
@@ -118,6 +124,15 @@ def _clip(data: ChartData, line: charts.Line) -> tuple[float, float, float, floa
     return _x_of(data, lo), _y_of(y_lo, data.y_max), _x_of(data, hi), _y_of(y_hi, data.y_max)
 
 
+def _overlay_value(data: ChartData, ts: datetime) -> float | None:
+    """The overlaid limit's reading in effect at `ts`: its last one at or before then, while
+    its readings run. Both limits come from one poll, so allow only for a missed one."""
+    for segment in data.overlay.segments if data.overlay else []:
+        if segment.points[0].ts <= ts <= segment.points[-1].ts + timedelta(minutes=STALE_MIN):
+            return next(point.used for point in reversed(segment.points) if point.ts <= ts)
+    return None
+
+
 def chart_points(data: ChartData) -> list[dict]:
     """The plotted points with pixel positions and display strings, for the hover layer and
     the table twin."""
@@ -125,6 +140,9 @@ def chart_points(data: ChartData) -> list[dict]:
     for segment in data.segments:
         for point in segment.points:
             value = f"{_n(round(point.used))} tokens" if data.y_unit == "tokens" else f"{point.used:.0f}%"
+            other = _overlay_value(data, point.ts)
+            if other is not None:
+                value = f"{MAIN_LINE} {value} · {_overlay_name(data.overlay.bd)} {other:.0f}%"
             item = {"x": round(_x_of(data, point.ts), 1), "y": round(_y_of(point.used, data.y_max), 1), "t": charts.local_label(point.ts), "v": value}
             bar = _bar_at(data, point.ts)
             if bar is not None:
@@ -178,6 +196,10 @@ def chart_svg(data: ChartData, chart_id: str, title: str) -> str:
         line = " L ".join(f"{x:.1f} {y:.1f}" for x, y in coords)
         parts.append(f'<path class="area" d="M {coords[0][0]:.1f} {plot_bottom:.1f} L {line} L {coords[-1][0]:.1f} {plot_bottom:.1f} Z"/>')
         parts.append(f'<path class="used" d="M {line}"/>')
+    for segment in data.overlay.segments if data.overlay else []:
+        coords = [(_x_of(data, p.ts), _y_of(p.used, data.y_max)) for p in segment.points]
+        coords = coords * 2 if len(coords) == 1 else coords
+        parts.append('<path class="used used-2" d="M ' + " L ".join(f"{x:.1f} {y:.1f}" for x, y in coords) + '"/>')
 
     if data.pace is not None:
         clipped = _clip(data, data.pace)
@@ -219,21 +241,31 @@ def chart_svg(data: ChartData, chart_id: str, title: str) -> str:
             dx = -6 if anchor == "end" else 6
             parts.append(f'<text class="reset-lbl" x="{x + dx:.1f}" y="{PAD_T - 14}" text-anchor="{anchor}">resets {esc(fmt_local(mark.ts))}</text>')
 
-    end = data.end_point
-    if end is not None:
+    ends = [("", data.end_point, MAIN_LINE)]
+    if data.overlay is not None:
+        ends.append((" end-2", data.overlay.end_point, _overlay_name(data.overlay.bd)))
+    floor = float("inf")
+    # Lowest line first: a label that would sit on the one below it moves up instead.
+    for css, end, name in sorted((e for e in ends if e[1] is not None), key=lambda e: e[1].used):
         x, y = _x_of(data, end.ts), _y_of(end.used, data.y_max)
         parts.append(f'<circle class="end-ring" cx="{x:.1f}" cy="{y:.1f}" r="4.5"/>')
-        parts.append(f'<circle class="end-dot" cx="{x:.1f}" cy="{y:.1f}" r="3"/>')
-        anchor = "end" if x > CHART_W * 0.85 else "start"
+        parts.append(f'<circle class="end-dot{css}" cx="{x:.1f}" cy="{y:.1f}" r="3"/>')
+        # A named label is wider, so it turns back from the right edge sooner.
+        anchor = "end" if x > CHART_W * (0.7 if data.overlay else 0.85) else "start"
         dx = -10 if anchor == "end" else 10
         end_label = _n(round(end.used)) if data.y_unit == "tokens" else f"{end.used:.0f}%"
-        parts.append(f'<text class="end-lbl" x="{x + dx:.1f}" y="{y - 8:.1f}" text-anchor="{anchor}">{end_label}</text>')
+        if data.overlay is not None:
+            end_label = f"{esc(name)} {end_label}"
+        y_label = floor = min(y - 8, floor - END_LABEL_GAP)
+        parts.append(f'<text class="end-lbl{css}" x="{x + dx:.1f}" y="{y_label:.1f}" text-anchor="{anchor}">{end_label}</text>')
 
     parts.append(f'<line class="crosshair" x1="{PAD_L}" y1="{PAD_T}" x2="{PAD_L}" y2="{plot_bottom:.1f}"/>')
     parts.append(f'<line class="crosshair crosshair-y" x1="{PAD_L}" y1="{plot_bottom:.1f}" x2="{CHART_W - PAD_R}" y2="{plot_bottom:.1f}"/>')
     parts.append(f'<circle class="hover-dot" cx="{PAD_L}" cy="{plot_bottom:.1f}" r="3.5"/>')
     label = (f"Cumulative tokens for {esc(title)}, {esc(data.span_label)}" if data.y_unit == "tokens"
              else f"Percent of the {esc(title)} window used, {esc(data.span_label)}")
+    if data.overlay is not None:
+        label += f"; second line: {esc(window_title(data.overlay.bd.window))}"
     return (
         f'<svg class="chart" viewBox="0 0 {CHART_W} {CHART_H}" role="img" tabindex="0" aria-label="{label}" '
         f'data-chart="{esc(chart_id)}" data-w="{CHART_W}" data-h="{CHART_H}">' + "".join(parts) + "</svg>"
@@ -271,6 +303,24 @@ def _bar_segments(bar: charts.TokenBar, slots: dict[str, int]) -> dict[int, tupl
         prior = out.get(slot, ("other models", 0))[1]
         out[slot] = ("other models" if slot == 0 else model, prior + tokens)
     return out
+
+
+def line_legend_html(data: ChartData, bd: Burndown) -> str:
+    """Which line is which, with each limit's latest reading, when a chart has two."""
+    if data.overlay is None:
+        return ""
+
+    def reading(item: Burndown) -> str:
+        if item.status == "expired":
+            return "no reading for the new window yet"
+        stale = item.age_min is not None and item.age_min > STALE_MIN
+        return f"{item.used:.0f}% used" + (f" as of {fmt_local(item.sample_ts)}" if stale else "")
+
+    other = data.overlay.bd
+    return (
+        f'<div class="legend line-legend"><span><i class="k-used"></i>{MAIN_LINE}: {esc(reading(bd))}</span>'
+        f'<span><i class="k-used-2"></i>{esc(_overlay_name(other))}: {esc(reading(other))}</span></div>'
+    )
 
 
 def token_legend_html(data: ChartData) -> str:
@@ -311,7 +361,7 @@ def chart_table_html(data: ChartData, points: list[dict]) -> str:
     )
 
 
-def chart_figure_html(data: ChartData, chart_id: str, title: str) -> str:
+def chart_figure_html(data: ChartData, chart_id: str, title: str, line_legend: str = "") -> str:
     """The one exact two-cycle chart rendered for a capacity card."""
     points = chart_points(data)
     reset = next((f"resets {fmt_local(m.ts)}" for m in data.resets if m.current), None)
@@ -335,7 +385,7 @@ def chart_figure_html(data: ChartData, chart_id: str, title: str) -> str:
     return (
         f'<figure class="chart-figure" data-span="{esc(data.span_key)}" '
         f'data-domain-start="{esc(data.span_start.isoformat())}" data-domain-end="{esc(data.span_end.isoformat())}">'
-        f'<h4>{esc(heading)}</h4>{chart_svg(data, chart_id, title)}'
+        f'<h4>{esc(heading)}</h4>{line_legend}{chart_svg(data, chart_id, title)}'
         f'<script type="application/json" class="chart-data" data-for="{esc(chart_id)}">{payload}</script>'
         f"{token_legend_html(data)}{metric}{chart_table_html(data, points)}{token_table_html(data)}</figure>"
     )
@@ -441,7 +491,10 @@ def collector_issue(capacity: dict | None, provider: str) -> str | None:
 
 
 def card_html(bd: Burndown, history: list[Sample], now: datetime, chart_id: str, usage=None,
-              issue: str | None = None, slots: dict[str, int] | None = None) -> str:
+              issue: str | None = None, slots: dict[str, int] | None = None,
+              overlay: Burndown | None = None) -> str:
+    """One window's card. `overlay` is a second limit drawn in the same chart, its history
+    included in `history`; the card's figures stay those of `bd`."""
     stale = bd.age_min is not None and bd.age_min > STALE_MIN
     # A stale reading still says what was used then, but pace verdicts and projections built
     # on it describe a past moment as if it were now, so they are withheld.
@@ -494,7 +547,9 @@ def card_html(bd: Burndown, history: list[Sample], now: datetime, chart_id: str,
     else:
         if slots is not None:
             data = replace(data, model_slots=slots)
-        figure = chart_figure_html(data, chart_id, title)
+        if overlay is not None:
+            data = charts.with_overlay(data, overlay, history)
+        figure = chart_figure_html(data, chart_id, title, line_legend_html(data, bd))
     reset_strip = ""
     reset_badge = ""
     if data is not None and data.reset_credits_count > 0:
@@ -963,6 +1018,7 @@ PALETTE = (
     ("--color-accent-soft", "oklch(66% 0.13 68)", "oklch(88% 0.09 75)"),
     ("--color-accent-ink", "oklch(98% 0.006 290)", "oklch(14% 0.028 290)"),
     ("--color-rose", "oklch(52% 0.18 18)", "oklch(72% 0.15 12)"),
+    ("--color-line-2", "oklch(50% 0.13 240)", "oklch(82% 0.12 215)"),
     ("--color-live", "oklch(48% 0.12 155)", "oklch(80% 0.13 155)"),
     ("--color-shadow", "oklch(20% 0.02 290 / 0.14)", "oklch(4% 0.02 290 / 0.8)"),
     # Model series: the validated categorical palette, unchanged so a model keeps its colour.
@@ -1089,6 +1145,8 @@ footer{width:min(100% - 2 * var(--gutter),var(--container) - 2 * var(--gutter));
 .legend{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2xs) var(--space-lg);margin:var(--space-md) 0 0;font-size:var(--text-xs);color:var(--color-muted)}
 .legend span{display:inline-flex;align-items:center;gap:var(--space-xs);white-space:nowrap}
 .legend i{display:inline-block;width:1.375rem;border-top:2px solid var(--color-ink)}
+.legend i.k-used-2{border-top-color:var(--color-line-2)}
+.line-legend{margin:0 0 var(--space-xs)}
 .legend i.k-pace{border-top:2px dashed var(--color-muted)}
 .legend i.k-pace-reset{border-top:2px dashed var(--color-live);opacity:.6}
 .legend i.k-proj{border-top:2px dotted var(--color-ink)}
@@ -1144,6 +1202,7 @@ svg.chart :is(line,path,.tok-bar){vector-effect:non-scaling-stroke}
 .future{fill:var(--color-ink);opacity:.03}
 .area{fill:var(--color-ink);opacity:.06}
 .used{fill:none;stroke:var(--color-ink);stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round}
+.used-2{stroke:var(--color-line-2)}
 .pace{stroke:var(--color-muted);stroke-width:1;stroke-dasharray:6 5;stroke-linecap:round}
 .pace-reset{stroke:var(--color-live);stroke-width:1;stroke-dasharray:8 5;stroke-linecap:round;opacity:.6}
 .proj{stroke:var(--color-ink);stroke-width:1.25;stroke-dasharray:1.5 4;stroke-linecap:round;opacity:.8}
@@ -1157,7 +1216,8 @@ svg.chart :is(line,path,.tok-bar){vector-effect:non-scaling-stroke}
 .reset-lbl{fill:var(--color-muted)}
 .end-ring{fill:var(--color-paper)}
 .end-dot{fill:var(--color-ink)}
-.end-lbl{fill:var(--color-ink);font-weight:600}
+.end-lbl{fill:var(--color-ink);font-weight:600;paint-order:stroke;stroke:var(--color-paper);stroke-width:4;stroke-linejoin:round}
+.end-dot.end-2,.end-lbl.end-2{fill:var(--color-line-2)}
 .crosshair{stroke:var(--color-ink-2);stroke-width:1;opacity:0;pointer-events:none}
 .hover-dot{fill:var(--color-ink);stroke:var(--color-paper);stroke-width:2;opacity:0;pointer-events:none}
 .tok-bar{stroke:var(--color-paper);stroke-width:1;opacity:.5}
@@ -2086,15 +2146,22 @@ def render_html(
 
     # One grid cell per weekly chart
     weekly = [bd for bd in burndowns if bd.window_min != 300]
+    # Fable's weekly limit shares the all-models chart; alone, it keeps its own card.
+    overlays = {}
+    fable = next((bd for bd in weekly if bd.key == "claude:7d:fable"), None)
+    if fable is not None and any(bd.key == "claude:7d" for bd in weekly):
+        weekly.remove(fable)
+        overlays["claude:7d"] = fable
     slots = provider_slots(usage_db, now) if usage_db is not None else {}
     usage_by_provider = {
         provider: chart_usage(usage_db, now, [bd for bd in weekly if bd.provider == provider])
         for provider in dict.fromkeys(bd.provider for bd in weekly)
     }
-    cells = [(history_group(bd), card_html(bd, by_key.get(bd.key, []), now, f"c{index}",
+    cells = [(history_group(bd), card_html(bd, by_key.get(bd.key, []) + (by_key.get(overlays[bd.key].key, []) if bd.key in overlays else []),
+                                           now, f"c{index}",
                                            usage_by_provider.get(bd.provider),
                                            issue=collector_issue(capacity, bd.provider),
-                                           slots=slots.get(bd.provider)))
+                                           slots=slots.get(bd.provider), overlay=overlays.get(bd.key)))
              for index, bd in enumerate(weekly, 1)]
     if not any(bd.provider == "antigravity" for bd in weekly):
         antigravity_usage = antigravity_chart_usage(usage_db, now)

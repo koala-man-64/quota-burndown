@@ -3,7 +3,7 @@
 The status line only runs in a terminal `claude` session and the desktop app's history file
 is written irregularly, so neither covers work done in the desktop Code tab. This adapter
 reads Claude Code's OAuth access token on every poll and asks the account's own usage
-endpoint for the five-hour and seven-day windows.
+endpoint for the five-hour and seven-day windows and the separate seven-day Fable limit.
 
 Credential handling is deliberately narrow:
   * the token is read per poll, held only in a local, and sent only to ENDPOINT;
@@ -41,6 +41,7 @@ from ..util import atomic_write_text, iso, now_utc, parse_iso
 ENDPOINT = "https://api.anthropic.com/api/oauth/usage"
 SOURCE = "oauth-usage"
 WINDOWS = {"five_hour": 300, "seven_day": 10080}
+FABLE_WEEKLY = "seven_day_fable"
 _MAX_BYTES = 262_144
 # `/usage` is a local command, so no model is called. The model, tool and MCP flags only
 # bound what a future CLI could do if it ever sent the text to a model instead. Project-only
@@ -263,11 +264,24 @@ def fetch(token: str, timeout: float = 15.0) -> dict:
     return data
 
 
+def _fable_weekly(data: dict[str, Any]) -> dict | None:
+    """The weekly limit scoped to Fable. It has no top-level field, only an entry in `limits`."""
+    limits = data.get("limits")
+    for item in limits if isinstance(limits, list) else []:
+        if not isinstance(item, dict) or item.get("kind") != "weekly_scoped":
+            continue
+        scope = item.get("scope")
+        model = scope.get("model") if isinstance(scope, dict) else None
+        name = item.get("scope_key") or (model.get("display_name") if isinstance(model, dict) else None)
+        if isinstance(name, str) and name.lower() == "fable":
+            return {"utilization": item.get("percent"), "resets_at": item.get("resets_at")}
+    return None
+
+
 def quota(data: dict[str, Any]) -> dict[str, dict]:
     """The usage document as status-line-shaped windows; unknown or malformed windows are omitted."""
     out: dict[str, dict] = {}
-    for name in WINDOWS:
-        item = data.get(name)
+    for name, item in (*((name, data.get(name)) for name in WINDOWS), (FABLE_WEEKLY, _fable_weekly(data))):
         if not isinstance(item, dict):
             continue
         used = item.get("utilization")

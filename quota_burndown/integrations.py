@@ -24,6 +24,8 @@ from .capacity import Observation
 from .handoff import drain
 
 _CLAUDE_WINDOWS = {"five_hour": 300, "fiveHour": 300, "seven_day": 10080, "sevenDay": 10080}
+# Claude weekly limits scoped to one model family: separate allowances, so separate pools.
+_CLAUDE_SCOPED_WEEKLY = {"seven_day_fable": "fable"}
 
 _UTC = timezone.utc
 
@@ -176,8 +178,10 @@ def observations_from_limits(payload: Any, *, provider: str, account_scope: str,
     observed_at = observed_at or _now()
     receipt = _now()
     root = payload if isinstance(payload, dict) else {}
-    if provider == "claude" and any(key in root for key in _CLAUDE_WINDOWS):
+    if provider == "claude" and any(key in root for key in (*_CLAUDE_WINDOWS, *_CLAUDE_SCOPED_WEEKLY)):
         limits = {"claude": {"windows": [dict(value, window_minutes=minutes, window=name) for name, minutes in _CLAUDE_WINDOWS.items() if isinstance((value := root.get(name)), dict)]}}
+        limits.update({limit_id: {"windows": [dict(value, window_minutes=10080)]} for name, limit_id in _CLAUDE_SCOPED_WEEKLY.items()
+                       if isinstance((value := root.get(name)), dict)})
     else:
         limits = root.get("rateLimitsByLimitId") or root.get("rate_limits_by_limit_id") or root.get("rate_limits") or root.get("rateLimits") or root
         if isinstance(limits, dict) and ("primary" in limits or "secondary" in limits):
