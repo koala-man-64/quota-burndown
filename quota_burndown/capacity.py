@@ -108,7 +108,7 @@ def freshness_seconds(source: str) -> int:
 
 
 SOURCE_RANK = {"app-server": 4, "agy-cli": 4, "statusline": 3, "oauth-usage": 3, "rollout": 2, "desktop-history": 1}
-FABLE_WEEKLY_UNAVAILABLE = "Supported Claude status-line and desktop history sources do not report Fable weekly quota."
+FABLE_WEEKLY_UNAVAILABLE = "No Fable weekly reading yet. Only the Claude account usage poll reports it; the status line and desktop history do not."
 _RESET_RANK = {"reported": 2, "inferred": 1, "unknown": 0}
 
 
@@ -144,7 +144,7 @@ def provider_groups(pools: list[dict]) -> list[dict]:
         ("claude", "Claude", (
             ("current-session", "Current session · 5-hour", "claude", 300),
             ("all-models-weekly", "All models · weekly", "claude", 10080),
-            ("fable-weekly", "Fable · weekly", None, 10080),
+            ("fable-weekly", "Fable · weekly", "fable", 10080),
         )),
         ("antigravity", "Antigravity", (
             ("gemini-five-hour", "Gemini · 5-hour", "gemini", 300),
@@ -205,7 +205,7 @@ def provider_groups(pools: list[dict]) -> list[dict]:
             }
 
         for slot, label, limit_id, minutes in slots:
-            relevant = [p for p in observed_pools if limit_id and p.get("limit_id") == limit_id]
+            relevant = [p for p in observed_pools if p.get("limit_id") == limit_id]
             for pool in relevant or [None]:
                 window = next((w for w in pool.get("windows", []) if w.get("window_min") == minutes), None) if pool else None
                 limits.append(entry(slot, label, minutes, pool, window))

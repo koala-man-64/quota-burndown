@@ -122,7 +122,7 @@ def test_capacity_matrix_renders_all_requested_slots_from_capacity_state(tmp_pat
                   "Gemini · 5-hour", "Gemini · weekly"):
         assert label in html
     assert "Antigravity" in html and "Gemini" in html
-    assert "Supported Claude status-line and desktop history sources do not report Fable" in html
+    assert "No Fable weekly reading yet. Only the Claude account usage poll reports it" in html
     assert "data-freshness-deadline=" in html and "reset: reported; observation: reported" in html
 
 def test_reset_credit_badge_shows_first_expiry():

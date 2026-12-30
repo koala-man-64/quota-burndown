@@ -99,7 +99,8 @@ def canonical_sample(sample: Sample) -> Sample | None:
         return None
     if sample.provider == "claude":
         aliases = {"300m": ("5h", 300), "300m:claude": ("5h", 300),
-                   "10080m": ("7d", 10080), "10080m:claude": ("7d", 10080)}
+                   "10080m": ("7d", 10080), "10080m:claude": ("7d", 10080),
+                   "10080m:fable": ("7d:fable", 10080)}
         alias = aliases.get(sample.window.lower())
         if alias and sample.window_min == alias[1]:
             return replace(sample, window=alias[0])

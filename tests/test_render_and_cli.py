@@ -2,6 +2,8 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from quota_burndown import cli, install, render, statusline
 from quota_burndown.store import Sample, Store
 
@@ -185,7 +187,7 @@ def test_history_grid_has_one_cell_per_weekly_chart(store):
     assert "nth-child(odd){grid-column:1/-1}" not in html and "quota-card (min-width:" not in html
 
 
-def test_fable_readings_render_as_a_chart_when_present(store):
+def test_fable_readings_share_the_all_models_chart_when_present(store):
     weekly_reset = NOW + timedelta(days=3)
     store.append([
         Sample(NOW, "claude", "7d", 27.0, weekly_reset, 10080, "desktop"),
@@ -198,8 +200,8 @@ def test_fable_readings_render_as_a_chart_when_present(store):
 
     cells = re.findall(r'<section class="provider">.*?</section>', html, re.S)
     titles = [re.search(r"<h3>(.*?)</h3>", cell).group(1) for cell in cells]
-    assert titles == ["7-day (all models)", "7-day (Fable)", "7-day (Codex)"]
-    assert '<figure class="chart-figure"' in cells[1] and "46%" in cells[1]
+    assert titles == ["7-day (all models)", "7-day (Codex)"]
+    assert cells[0].count('<figure class="chart-figure"') == 1 and "Fable: 46% used" in cells[0]
     assert 'class="card unavailable"' not in html
 
 
@@ -688,3 +690,66 @@ def test_stale_exhausted_and_expired_cards_keep_their_status(store):
     html = render.render_html(store, now=NOW)
     assert "status-stale" not in html
     assert "budget exhausted" in html and "window ended" in html
+
+
+def _claude_weekly(store, now, fable, *, main=30.0, fable_ts=None, fable_reset=None):
+    """Both weekly limits as the service stores them, one reading an hour for six hours."""
+    reset = now + timedelta(days=2)
+    rows = []
+    for hour in range(6, -1, -1):
+        ts = now - timedelta(hours=hour)
+        rows.append(Sample(ts, "claude", "10080m:claude", main - hour, reset, 10080, "oauth-usage"))
+        if fable is not None and (fable_ts is None or ts <= fable_ts):
+            rows.append(Sample(ts, "claude", "10080m:fable", max(0.0, fable - hour), fable_reset or reset, 10080, "oauth-usage"))
+    store.append(rows)
+
+
+def _claude_cards(html):
+    return re.findall(r'<article class="card [^>]*data-provider="claude".*?</article>', html, re.S)
+
+
+def test_fable_weekly_is_a_second_line_in_the_all_models_chart(store):
+    now = datetime(2026, 9, 5, 12, tzinfo=timezone.utc)
+    _claude_weekly(store, now, 12.0)
+    cards = _claude_cards(render.render_html(store, now=now))
+    assert len(cards) == 1
+    card = cards[0]
+    lines = {css: re.findall(rf'<path class="{css}" d="([^"]+)"', card) for css in ("used", "used used-2")}
+    assert [len(paths) for paths in lines.values()] == [1, 1]
+    last_y = {css: float(paths[0].split()[-1]) for css, paths in lines.items()}
+    # The plot is 260 units tall from y=30, so each line must end at its own percentage.
+    assert last_y == {"used": pytest.approx(30 + 260 * 0.70, abs=0.1), "used used-2": pytest.approx(30 + 260 * 0.88, abs=0.1)}
+    assert ">All models 30%</text>" in card and ">Fable 12%</text>" in card
+    assert "All models: 30% used" in card and "Fable: 12% used" in card
+    points = json.loads(re.search(r'class="chart-data"[^>]*>(.*?)</script>', card, re.S).group(1))["points"]
+    assert points[-1]["v"] == "All models 30% · Fable 12%"
+    # The card's own figures stay those of the all-models limit.
+    assert 'data-window="7d"' in card and 'data-used="30.00"' in card
+
+
+def test_claude_chart_without_fable_readings_is_unchanged(store):
+    now = datetime(2026, 9, 5, 12, tzinfo=timezone.utc)
+    _claude_weekly(store, now, None)
+    (card,) = _claude_cards(render.render_html(store, now=now))
+    assert "used-2" not in card and "line-legend" not in card and "Fable" not in card
+    assert ">30%</text>" in card
+
+
+def test_fable_line_does_not_pass_off_an_old_reading_as_current(store):
+    now = datetime(2026, 9, 5, 12, tzinfo=timezone.utc)
+    _claude_weekly(store, now, 12.0, fable_ts=now - timedelta(hours=3))
+    (card,) = _claude_cards(render.render_html(store, now=now))
+    assert re.search(r"Fable: 9% used as of \w{3} \d\d:\d\d", card)
+    points = json.loads(re.search(r'class="chart-data"[^>]*>(.*?)</script>', card, re.S).group(1))["points"]
+    assert points[-1]["v"] == "30%"
+
+
+def test_close_line_labels_do_not_overlap(store):
+    now = datetime(2026, 9, 5, 12, tzinfo=timezone.utc)
+    for fable in (30.0, 29.0, 31.0):
+        store.paths.samples.unlink(missing_ok=True)
+        store.paths.latest.unlink(missing_ok=True)
+        _claude_weekly(store, now, fable)
+        (card,) = _claude_cards(render.render_html(store, now=now))
+        ys = [float(y) for y in re.findall(r'<text class="end-lbl[^"]*" x="[^"]+" y="([^"]+)"', card)]
+        assert len(ys) == 2 and abs(ys[0] - ys[1]) >= 20

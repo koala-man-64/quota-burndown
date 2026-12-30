@@ -7,12 +7,12 @@ past instances end at their last reading instead of being held flat.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterable
 
 from .config import default_home
-from .model import Burndown, canonical_samples, find_instance, group_instances
+from .model import Burndown, WindowInstance, canonical_samples, find_instance, group_instances
 from .providers.codex import model_family
 from .store import Sample
 from .util import fmt_local, parse_iso, read_json, to_local
@@ -89,6 +89,17 @@ class TokenHistorySummary:
 
 
 @dataclass
+class Overlay:
+    """A second limit of the same provider drawn as its own line in another window's chart."""
+    bd: Burndown
+    segments: list[Segment]
+
+    @property
+    def end_point(self) -> Point | None:
+        return _end_point(self.segments)
+
+
+@dataclass
 class ChartData:
     key: str
     provider: str
@@ -122,6 +133,7 @@ class ChartData:
     model_slots: dict[str, int] | None = None
     y_max: float = 100.0
     y_unit: str = "percent"
+    overlay: Overlay | None = None
 
     @property
     def active(self) -> bool:
@@ -129,10 +141,11 @@ class ChartData:
 
     @property
     def end_point(self) -> Point | None:
-        for segment in self.segments:
-            if segment.current and segment.points:
-                return segment.points[-1]
-        return None
+        return _end_point(self.segments)
+
+
+def _end_point(segments: list[Segment]) -> Point | None:
+    return next((segment.points[-1] for segment in segments if segment.current and segment.points), None)
 
 
 def default_span_key(window_min: int) -> str:
@@ -450,47 +463,32 @@ def load_credit_state(bd: Burndown, now: datetime) -> tuple[list[dict], bool]:
     return out, known
 
 
-def build(
-    bd: Burndown, samples: list[Sample], now: datetime, span_key: str | None = None,
-    credits: list[dict] | None = None, usage: Iterable[tuple[datetime, str, int]] | None = None,
-) -> ChartData | None:
-    """Chart data for one window from its burndown and its sample history (the burndown's
-    own samples are merged in). Legacy `span_key` arguments cannot override the fixed
-    two-cycle domain. `usage` is (ts, model, total tokens) per recorded request; when given,
-    tokens per interval become bars. None when the interval is unknown or there is nothing
-    to draw."""
-    if bd.window_min <= 0:
-        return None
-    span_key = default_span_key(bd.window_min)
-    span = span_for(bd.window_min)
-    active = (bd.status in ACTIVE_STATUSES and bd.start is not None
-              and bd.resets_at is not None and bd.resets_at > now)
-    span_end = bd.resets_at if active else now
-    span_start = span_end - span
+def _is_active(bd: Burndown, now: datetime) -> bool:
+    return (bd.status in ACTIVE_STATUSES and bd.start is not None
+            and bd.resets_at is not None and bd.resets_at > now)
+
+
+def _reading_segments(
+    bd: Burndown, samples: list[Sample], now: datetime, span_start: datetime, span_end: datetime,
+) -> tuple[list[Segment], list[WindowInstance], WindowInstance | None]:
+    """One window key's readings inside the domain as drawable segments, with every instance
+    of that window and the one that is running now."""
+    span = span_end - span_start
     # Apply the same provider normalization as the burndown selection. In particular,
     # Spark's rolling idle sentinel must not be reconstructed as dozens of windows here.
     history = _dedupe(canonical_samples([s for s in samples if s.key == bd.key] + list(bd.samples)))
     all_instances = group_instances(history).get(bd.key, [])
-    instances = [
-        inst for inst in all_instances
-        if inst.samples and inst.samples[-1].ts >= span_start and inst.samples[0].ts <= span_end
-    ]
-    current_inst = find_instance(instances, bd.resets_at) if active else None
+    current_inst = find_instance(all_instances, bd.resets_at) if _is_active(bd, now) else None
     width = span / TARGET_POINTS
 
     segments: list[Segment] = []
-    resets: list[ResetMark] = []
-    for inst in instances:
+    for inst in all_instances:
         inside = [Point(s.ts, s.used) for s in inst.samples if span_start <= s.ts <= span_end]
         earlier = [s for s in inst.samples if s.ts < span_start]
-        if earlier:
+        if earlier and inst.samples[-1].ts >= span_start:
             inside.insert(0, Point(span_start, earlier[-1].used))
         if inside:
             segments.append(Segment(bucket(inside, width), inst is current_inst))
-    # A reset on a domain boundary remains visible even when the preceding
-    # instance's final reading is outside the plotted domain.
-    resets = [ResetMark(inst.resets_at, inst is current_inst) for inst in all_instances
-              if span_start <= inst.resets_at <= span_end]
     # Readings with no reset time (idle 0 % readings, or a weekly reading before any reset is
     # known) belong to no instance; draw them too, as runs split at long gaps.
     loose = [Point(s.ts, s.used) for s in history if s.resets_at is None and span_start <= s.ts <= span_end]
@@ -504,6 +502,40 @@ def build(
     if run:
         segments.append(Segment(bucket(run, width), False))
     segments.sort(key=lambda seg: seg.points[0].ts)
+    return segments, all_instances, current_inst
+
+
+def with_overlay(data: ChartData, bd: Burndown, samples: list[Sample]) -> ChartData:
+    """The chart with a second limit's readings drawn over the same domain."""
+    segments, _, _ = _reading_segments(bd, samples, data.now, data.span_start, data.span_end)
+    return replace(data, overlay=Overlay(bd, segments))
+
+
+def build(
+    bd: Burndown, samples: list[Sample], now: datetime, span_key: str | None = None,
+    credits: list[dict] | None = None, usage: Iterable[tuple[datetime, str, int]] | None = None,
+) -> ChartData | None:
+    """Chart data for one window from its burndown and its sample history (the burndown's
+    own samples are merged in). Legacy `span_key` arguments cannot override the fixed
+    two-cycle domain. `usage` is (ts, model, total tokens) per recorded request; when given,
+    tokens per interval become bars. None when the interval is unknown or there is nothing
+    to draw."""
+    if bd.window_min <= 0:
+        return None
+    span_key = default_span_key(bd.window_min)
+    span = span_for(bd.window_min)
+    active = _is_active(bd, now)
+    span_end = bd.resets_at if active else now
+    span_start = span_end - span
+    segments, all_instances, current_inst = _reading_segments(bd, samples, now, span_start, span_end)
+    instances = [
+        inst for inst in all_instances
+        if inst.samples and inst.samples[-1].ts >= span_start and inst.samples[0].ts <= span_end
+    ]
+    # A reset on a domain boundary remains visible even when the preceding
+    # instance's final reading is outside the plotted domain.
+    resets = [ResetMark(inst.resets_at, inst is current_inst) for inst in all_instances
+              if span_start <= inst.resets_at <= span_end]
     if not segments:
         return None
 

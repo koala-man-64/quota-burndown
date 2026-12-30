@@ -433,3 +433,35 @@ def test_missing_reset_is_not_labeled_reported(tmp_path):
     write_credentials(tmp_path)
     published, _, _ = run(tmp_path, lambda token: {"seven_day": {"utilization": 40}})
     assert [(o.resets_at, o.reset_provenance) for o in published] == [(None, "unknown")]
+
+
+def fable_limit(percent=12, **changes):
+    return {"kind": "weekly_scoped", "group": "weekly", "percent": percent, "resets_at": "2026-10-09T07:00:00+00:00",
+            "scope": {"model": {"id": None, "display_name": "Fable"}, "surface": None}, "scope_key": "fable", **changes}
+
+
+def test_quota_reads_only_the_fable_scoped_weekly_limit():
+    expected = {"used_percentage": 12.0, "resets_at": "2026-10-09T07:00:00+00:00"}
+    assert claude_oauth.quota({"limits": [{"kind": "weekly_all", "percent": 40}, fable_limit()]}) == {"seven_day_fable": expected}
+    # Older responses carry the name only in the scope.
+    assert claude_oauth.quota({"limits": [fable_limit(scope_key=None)]}) == {"seven_day_fable": expected}
+    other = fable_limit(scope_key="opus", scope={"model": {"display_name": "Opus"}})
+    for limits in (None, {}, ["bad"], [other], [fable_limit(percent=None)], [fable_limit(percent=True)],
+                   [fable_limit(scope_key=None, scope=None)], [fable_limit(kind="weekly_all")]):
+        assert claude_oauth.quota({"limits": limits}) == {}
+
+
+def test_fable_weekly_is_its_own_pool_and_fills_its_slot(tmp_path):
+    write_credentials(tmp_path)
+    published, _, _ = run(tmp_path, lambda token: {**USAGE, "limits": [fable_limit(percent=100)]})
+    state = CapacityState(tmp_path / "state")
+    state.ingest(published)
+    snapshot = state.publish()
+    pools = {p["limit_id"]: p for p in snapshot["pools"]}
+    assert {w["window"]: w["used_pct"] for w in pools["claude"]["windows"]} == {"300m": 4.0, "10080m": 40.0}
+    assert {w["window"]: w["used_pct"] for w in pools["fable"]["windows"]} == {"10080m": 100.0}
+    # A spent Fable allowance must not read as a spent Claude allowance.
+    all_models, fable = next(g for g in snapshot["provider_groups"] if g["provider"] == "claude")["limits"][1:]
+    assert (all_models["window"]["used_pct"], fable["window"]["used_pct"]) == (40.0, 100.0)
+    assert fable["pool_id"] == pools["fable"]["id"] and not fable["display_only"]
+    assert all_models["availability_reason"] is None
