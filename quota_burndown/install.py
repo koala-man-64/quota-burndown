@@ -191,31 +191,37 @@ def install_service(apply: bool = False, home: str | None = None) -> str:
         interpreter = exe
     quote = lambda value: "'" + str(value).replace("'", "''") + "'"
     arguments = subprocess.list2cmdline(["-B", str(launcher_path()), *(["--home", home] if home else []), "serve"])
+    # The default priority, 7, runs the service below normal for CPU, disk and memory, so a
+    # busy machine starves the dashboard build and CLI polls. 4 is normal for all three; 5 and 6 still lower memory.
+    target_priority = 4
     script = (
         f"$existing = Get-ScheduledTask -TaskName '{SERVICE_TASK_NAME}' -ErrorAction SilentlyContinue; "
         f"if ($existing) {{ "
-        f"  if (@($existing.Actions).Count -eq 1 -and $existing.Actions[0].Execute -eq {quote(interpreter)} -and $existing.Actions[0].Arguments -eq {quote(arguments)}) {{ "
-        f"    if ($existing.State -ne 'Disabled') {{ "
-        f"      Start-ScheduledTask -TaskName '{SERVICE_TASK_NAME}' -ErrorAction SilentlyContinue; "
-        f"      Write-Output 'task_already_registered'; exit 0 "
-        f"    }} else {{ "
+        f"  $actionMatches = @($existing.Actions).Count -eq 1 -and $existing.Actions[0].Execute -eq {quote(interpreter)} -and $existing.Actions[0].Arguments -eq {quote(arguments)}; "
+        f"  if ($actionMatches) {{ "
+        f"    if ($existing.State -eq 'Disabled') {{ "
         f"      Write-Output 'task_exists_disabled'; exit 0 "
         f"    }} "
+        f"    if ($existing.Settings.Priority -eq {target_priority}) {{ "
+        f"      Start-ScheduledTask -TaskName '{SERVICE_TASK_NAME}' -ErrorAction SilentlyContinue; "
+        f"      Write-Output 'task_already_registered'; exit 0 "
+        f"    }} "
+        f"    $driftPriority = $existing.Settings.Priority; "
+        f"  }} else {{ "
+        f"    $driftAction = $existing.Actions[0].Execute + ' ' + $existing.Actions[0].Arguments; "
         f"  }} "
-        f"  $driftAction = $existing.Actions[0].Execute + ' ' + $existing.Actions[0].Arguments; "
         f"}}; "
         f"$a = New-ScheduledTaskAction -Execute {quote(interpreter)} -Argument {quote(arguments)}; "
         "$t = New-ScheduledTaskTrigger -AtLogOn; "
         "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
         "-StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) "
         "-RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) "
-        # The default priority, 7, runs the service below normal for CPU, disk and memory, so a
-        # busy machine starves the dashboard build. 4 is normal for all three; 5 and 6 still lower memory.
-        "-Priority 4; "
+        f"-Priority {target_priority}; "
         "try { "
         f"  Register-ScheduledTask -TaskName '{SERVICE_TASK_NAME}' -Action $a -Trigger $t -Settings $s -Force | Out-Null "
         "} catch { "
-        "  if ($driftAction) { Write-Output ('task_exists_drift:' + $driftAction) }; "
+        "  if ($driftAction) { Write-Output ('task_exists_drift:' + $driftAction) } "
+        "  elseif ($null -ne $driftPriority) { Write-Output ('task_exists_priority_drift:' + $driftPriority) }; "
         "  throw $_ "
         "}; "
         f"Start-ScheduledTask -TaskName '{SERVICE_TASK_NAME}'"
@@ -231,6 +237,13 @@ def install_service(apply: bool = False, home: str | None = None) -> str:
             return (
                 f"service installation failed: scheduled task '{SERVICE_TASK_NAME}' already exists with different action "
                 f"({drift_action}); re-run with Administrator privileges to update it or unregister it first{err_detail}"
+            )
+        if "task_exists_priority_drift:" in result.stdout:
+            drift_priority = result.stdout.split("task_exists_priority_drift:", 1)[1].strip()
+            err_detail = f": {result.stderr.strip()}" if result.stderr.strip() else ""
+            return (
+                f"service installation failed: scheduled task '{SERVICE_TASK_NAME}' already exists with priority "
+                f"{drift_priority} (expected {target_priority}); re-run with Administrator privileges to update it or unregister it first{err_detail}"
             )
         if "0x80070005" in result.stderr or "Access is denied" in result.stderr:
             return _install_startup(interpreter, arguments)

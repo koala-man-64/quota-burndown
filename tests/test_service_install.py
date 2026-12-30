@@ -102,5 +102,26 @@ def test_service_task_runs_at_normal_priority(monkeypatch, tmp_path):
     monkeypatch.setattr(install.subprocess, "run", run)
     monkeypatch.setattr(install, "startup_shortcut", lambda: tmp_path / "service.lnk")
     install.install_service(apply=True)
-    settings = calls[0][-1].split("New-ScheduledTaskSettingsSet", 1)[1].split(";", 1)[0]
+    script = calls[0][-1]
+    settings = script.split("New-ScheduledTaskSettingsSet", 1)[1].split(";", 1)[0]
     assert settings.rstrip().endswith("-Priority 4")
+    # Existing tasks with mismatched priority must not short-circuit as already registered.
+    assert "$existing.Settings.Priority -eq 4" in script
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows autostart")
+def test_task_exists_with_priority_drift_refuses_startup_shortcut(monkeypatch, tmp_path):
+    shortcut = tmp_path / "service.lnk"
+    monkeypatch.setattr(install, "startup_shortcut", lambda: shortcut)
+    monkeypatch.setattr(
+        install.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=1,
+            stdout="task_exists_priority_drift:7\n",
+            stderr="Access is denied",
+        ),
+    )
+    result = install.install_service(apply=True)
+    assert "already exists with priority 7 (expected 4)" in result
+    assert not shortcut.exists()

@@ -15,7 +15,9 @@ from ..util import now_utc, parse_iso
 
 PROVIDER = "antigravity"
 SOURCE = "agy-cli"
-DEFAULT_TIMEOUT_S = 15.0
+# Cold-starting `agy usage --json` boots and tears down an embedded language server
+# (~10-13s warm, >30s cold under memory pressure); the poller runs on its own 5-min thread.
+DEFAULT_TIMEOUT_S = 60.0
 _WINDOW_MINUTES = {"5h": 300, "weekly": 10080, "7d": 10080}
 
 
@@ -52,6 +54,7 @@ def fetch(binary: str | None = None, timeout: float = DEFAULT_TIMEOUT_S) -> dict
         raise Unavailable("agy CLI not found; install from https://antigravity.google/cli/install.ps1")
     kwargs: dict[str, Any] = {
         "capture_output": True,
+        "stdin": subprocess.DEVNULL,
         "text": True,
         "encoding": "utf-8",
         "errors": "replace",
